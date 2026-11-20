@@ -17,6 +17,8 @@ use reqwest::Client;
 use serde_json::Value;
 
 pub struct TurnRuntimeInput {
+    pub capability_resume: Option<daily_agent_core::checkpoint::ResumeAction>,
+    pub host_tools: Vec<super::sdk::AgentTool>,
     pub execution: Option<daily_agent_core::RunContext>,
     pub runtime_checkpoint: Option<String>,
     pub agent: AgentConfig,
@@ -63,11 +65,19 @@ where
         "Current user request",
         prompt,
     ));
+    let native_chat = input
+        .host_tools
+        .iter()
+        .any(|tool| tool.id == "prompt.search");
     let mut tools = input
         .workspace_root
         .as_deref()
         .map(workspace_tools)
         .unwrap_or_default();
+    if native_chat {
+        tools = tools.into_iter().map(|tool| tool.parent_only()).collect();
+    }
+    tools.extend(input.host_tools);
     tools.extend(
         input
             .dynamic_tools
@@ -79,7 +89,9 @@ where
         checkpoint_ref: input.runtime_checkpoint.clone(),
         execution: input.execution,
         checkpoint: None,
-        resume_action: daily_agent_core::checkpoint::ResumeAction::Continue,
+        resume_action: input
+            .capability_resume
+            .unwrap_or(daily_agent_core::checkpoint::ResumeAction::Continue),
         agent_definitions: Default::default(),
         model_bindings: Default::default(),
         name: "chat.turn".into(),
@@ -117,7 +129,11 @@ where
         require_tool_before_final: false,
         // A failed or mistaken tool call goes back to the model to correct.
         continue_on_tool_error: true,
-        sub_agents: Default::default(),
+        sub_agents: super::sdk::SubAgentConfig {
+            allow_create: native_chat,
+            isolate_context: native_chat,
+            ..Default::default()
+        },
         allow_handoff: false,
         resume_sub_agent: None,
     };
@@ -296,7 +312,24 @@ where
             })?;
             Ok(DriveTurnResult::Completed)
         }
-        Ok(AgentTaskRunResult::Paused(_pause)) => Ok(DriveTurnResult::Paused),
+        Ok(AgentTaskRunResult::Paused(pause)) => {
+            if pause.sub_agent.is_some() {
+                emit(AgentEvent::AsyncToolPending {
+                    session_id,
+                    turn_id,
+                    ply: pause.ply,
+                    tool_id: pause.tool_id,
+                    tool_name: pause.tool_name,
+                    rationale: pause.rationale,
+                    input: pause.input,
+                    pending_message: pause.pending_message,
+                    metadata: pause.metadata,
+                    observations: pause.observations,
+                    call: pause.call,
+                })?;
+            }
+            Ok(DriveTurnResult::Paused)
+        }
         Err(error) => {
             emit(AgentEvent::TurnFailed {
                 session_id,

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { PluginViewTarget } from "@daily/plugin-sdk";
 import { applyTurnDeltaToSession } from "@/app/turnDelta";
 import type {
   AgentAppConfig,
@@ -17,7 +18,8 @@ import type {
 export type CorePage = "chat" | "settings";
 export type AppRoute =
   | { kind: "core"; page: CorePage }
-  | { kind: "pluginView"; pluginId: string; viewId: string };
+  | { kind: "worker"; owner: string; id?: string }
+  | { kind: "pluginView"; pluginId: string; viewId: string; target?: PluginViewTarget; sourceSessionId?: number };
 
 type AppStore = {
   workspace: WorkspaceView | null;
@@ -31,6 +33,8 @@ type AppStore = {
   selectedAgentId: number | null;
   selectedScope: SettingsScope;
   commandPaletteOpen: boolean;
+  nextPromptId: string;
+  setNextPromptId: (id: string) => void;
   setSnapshot: (snapshot: AppSnapshot) => void;
   applyAppEvent: (event: AppEventEnvelope) => void;
   setActiveRoute: (route: AppRoute) => void;
@@ -51,6 +55,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   selectedAgentId: null,
   selectedScope: "user",
   commandPaletteOpen: false,
+  nextPromptId: "",
+  setNextPromptId: (nextPromptId) => set({ nextPromptId }),
   setSnapshot: (snapshot) => set(snapshotState(snapshot, get())),
   applyAppEvent: (event) => {
     if (event.kind === "snapshot") {
@@ -69,8 +75,8 @@ export function coreRoute(page: CorePage): AppRoute {
   return { kind: "core", page };
 }
 
-export function pluginViewRoute(pluginId: string, viewId: string): AppRoute {
-  return { kind: "pluginView", pluginId, viewId };
+export function pluginViewRoute(pluginId: string, viewId: string, target?: PluginViewTarget, sourceSessionId?: number): AppRoute {
+  return { kind: "pluginView", pluginId, viewId, target, sourceSessionId };
 }
 
 export function routeIsCore(route: AppRoute, page: CorePage) {

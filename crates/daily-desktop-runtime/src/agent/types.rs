@@ -225,6 +225,9 @@ pub enum MessageRole {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub worker_event: Option<i64>,
     pub id: u64,
     pub prompt: String,
     pub response: String,
@@ -319,6 +322,9 @@ pub struct DecisionStep {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTurnView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub worker_event: Option<i64>,
     pub id: u64,
     pub prompt: String,
     pub response: String,
@@ -338,6 +344,7 @@ impl From<&AgentTurn> for AgentTurnView {
     fn from(turn: &AgentTurn) -> Self {
         Self {
             id: turn.id,
+            worker_event: turn.worker_event,
             prompt: turn.prompt.clone(),
             response: turn.response.clone(),
             strategy: turn.strategy.clone(),
@@ -623,6 +630,12 @@ pub struct RunSessionTurnInput {
     pub text: String,
     #[serde(default)]
     pub images: Vec<TurnImageInput>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional, type = "{ pluginId: string; kind: string; id: string } | null"))]
+    pub(crate) object: Option<crate::capabilities::ObjectRef>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub prompt_id: Option<String>,
 }
 
 #[derive(Deserialize)]

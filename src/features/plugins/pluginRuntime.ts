@@ -129,14 +129,20 @@ export class PluginRuntime {
     });
   }
 
+  reconnect(): void {
+    for (const id of this.slots.keys()) this.dispatch(id, "host.ready", undefined);
+  }
+
   private async start(plugin: PluginManifest, slot: Slot): Promise<PluginInstance> {
     const pluginId = plugin.identifier;
     const { definition, url } = await this.deps.importPlugin(plugin);
     slot.url = url;
     const host = createPluginHost(pluginId, {
-      request: (method, payload) => slot.stopped
-        ? Promise.reject(new Error(`Plugin ${pluginId} was stopped.`))
-        : this.deps.request(pluginId, method, payload),
+      request: (method, payload) => {
+        const cleanup = method === "tools.ready" && (payload as { tools?: unknown[] })?.tools?.length === 0;
+        if (slot.stopped && !cleanup) return Promise.reject(new Error(`Plugin ${pluginId} was stopped.`));
+        return this.deps.request(pluginId, method, payload);
+      },
       on: (event, listener) => {
         if (slot.stopped) return () => undefined;
         let listeners = slot.listeners.get(event);

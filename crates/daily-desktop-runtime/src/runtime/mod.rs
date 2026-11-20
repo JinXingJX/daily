@@ -3,7 +3,8 @@ use crate::error::{CoreError, CoreResult};
 use crate::net::http::{build_http_client, build_plugin_http_client};
 use crate::runtime::commands::plugins::{
     disable_plugin, enable_plugin, install_local_dev_plugin, install_plugin, list_plugins,
-    plugin_host_rpc, plugin_module, reload_plugins, save_plugin_settings, uninstall_plugin,
+    plugin_host_rpc, plugin_media_register, plugin_media_source, plugin_module, reload_plugins,
+    save_plugin_settings, uninstall_plugin,
 };
 use crate::runtime::commands::session::{
     continue_session_turn, plugin_rpc_result, resume_run, retry_session_turn, run_session_turn,
@@ -81,6 +82,9 @@ impl DailyRuntime {
         )
         .map_err(|error| format!("Failed to initialize workspace state: {error}"))?;
         let store = Arc::new(AgentStore {
+            capability_handlers: Mutex::new(Default::default()),
+            worker_catalog: Mutex::new(Default::default()),
+            router_started: Default::default(),
             agent_checkpoints: Arc::new(crate::agent_checkpoints::SqliteCheckpointStore::open(
                 &project_root,
             )?),
@@ -123,6 +127,7 @@ impl DailyRuntime {
     }
 
     pub async fn invoke(&self, method: &str, params: Value) -> CoreResult<Value> {
+        crate::workers::start_dispatcher(&self.handle);
         dispatch(self.handle.clone(), method, params).await
     }
 }
@@ -148,6 +153,19 @@ macro_rules! desktop_commands {
 
 desktop_commands! { app, state, params;
     "get_app_snapshot" => get_app_snapshot(state)?,
+    "worker_directory" => crate::workers::directory(state)?,
+    "worker_threads" => crate::workers::threads(state)?,
+    "worker_session" => crate::workers::session(state, parse_input(&params)?)?,
+    "worker_send" => crate::workers::send(state, None, parse_input(&params)?)?,
+    "capability_runs" => crate::capabilities::runs(state, parse_input(&params)?)?,
+    "capability_decide" => crate::capabilities::decide(&app, parse_input(&params)?)?,
+    "capability_respond" => crate::capabilities::respond(&app, parse_input(&params)?)?,
+    "capability_focus" => crate::capabilities::set_focus(&app, parse_input(&params)?)?,
+    "capability_conversation" => crate::capabilities::conversation(state, parse_input(&params)?)?,
+    "prompt_list" => crate::prompts::list(state, parse_input(&params)?)?,
+    "prompt_get" => crate::prompts::get(state, parse_input(&params)?)?,
+    "prompt_save" => crate::prompts::save(state, parse_input(&params)?)?,
+    "prompt_delete" => crate::prompts::delete(state, parse_input(&params)?)?,
     "get_task_runtime_status" => serde_json::json!({"isRunning": state.tasks.has_active()?}),
     "list_workspace_tasks" => state.tasks.workspace_tasks()?,
     "workspace_task" => state.tasks.workspace_task(parse_input(&params)?)?,
@@ -180,6 +198,8 @@ desktop_commands! { app, state, params;
     "disable_plugin" => disable_plugin(app, parse_input(&params)?, state)?,
     "save_plugin_settings" => save_plugin_settings(app, parse_input(&params)?, state)?,
     "reload_plugins" => reload_plugins(app, state)?,
+    "plugin_media_register" => plugin_media_register(parse_input(&params)?, state)?,
+    "plugin_media_source" => plugin_media_source(parse_input(&params)?, state)?,
     "plugin_module" => plugin_module(parse_input(&params)?, state)?,
     "plugin_host_rpc" => plugin_host_rpc(app, parse_input(&params)?, state).await?,
     "plugin_rpc_result" => plugin_rpc_result(app, parse_input(&params)?, state)?,

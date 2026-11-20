@@ -1,4 +1,7 @@
 import { useMemo, type Dispatch, type SetStateAction } from "react";
+import type { PluginObjectRef, TaskArtifact } from "@daily/plugin-sdk";
+import { CapabilityRun, useCapabilityRuns } from "@/features/chat/CapabilityRun";
+import { usePromptList } from "@/features/prompts/PromptLibrary";
 import { ChatSurface } from "@/features/chat/ChatSurface";
 import {
   COMPOSER_MODES,
@@ -7,7 +10,7 @@ import {
   type RenderMessage,
   type SettingsTarget,
 } from "@/features/chat/chatTypes";
-import { type DesktopCommand } from "@/platform/desktop";
+import { invoke, type DesktopCommand } from "@/platform/desktop";
 import { useAppStore } from "@/useAppStore";
 import type { AgentTurnView, AppSnapshot, ComposerImage, DialogueMessage, ProviderKind } from "@/types";
 import { errorMessage } from "@/lib/errors";
@@ -40,6 +43,7 @@ export function ChatRoute({
   inspectorOpen,
   onCloseInspector,
   signedOutProviders,
+  onOpenArtifact,
 }: {
   draft: string;
   composerImages: ComposerImage[];
@@ -57,16 +61,36 @@ export function ChatRoute({
   onCloseInspector: () => void;
   /** Sign-in providers known to be signed out. */
   signedOutProviders: ProviderKind[];
+  onOpenArtifact: (pluginId: string, artifact: TaskArtifact) => void;
 }) {
   const activeSessionId = useAppStore((state) => state.activeSession?.id ?? null);
+  const { value: capability, load: reloadTools } = useCapabilityRuns(activeSessionId);
+  const { items: prompts, reload: reloadPrompts } = usePromptList();
+  const promptId = useAppStore(state => state.nextPromptId);
+  const setPromptId = useAppStore(state => state.setNextPromptId);
   const activeSessionTitle = useAppStore((state) => state.activeSession?.title ?? null);
-  const activeSessionAgentAppId = useAppStore((state) => state.activeSession?.agentAppId ?? null);
+  const activeSessionAgentAppId = 1;
   const sessionMessages = useAppStore((state) => state.activeSession?.messages ?? EMPTY_MESSAGES);
   const sessionTurns = useAppStore((state) => state.activeSession?.turns ?? EMPTY_TURNS);
   const agentApps = useAppStore((state) => state.agentApps);
   const runtime = useAppStore((state) => state.runtime);
   const modelSettings = useAppStore((state) => state.settings?.effective.model);
   const installedPlugins = useAppStore((state) => state.plugins?.installed);
+  const objectKey = (object: PluginObjectRef) => JSON.stringify([object.pluginId, object.kind, object.id]);
+  const objects = new Map<string, { ref: PluginObjectRef; title: string }>();
+  for (const run of capability?.runs ?? []) {
+    if (!run.artifact || run.artifact.target.kind === "proposal") continue;
+    const ref = { pluginId: run.pluginId, ...run.artifact.target };
+    const key = objectKey(ref);
+    if (!objects.has(key)) objects.set(key, { ref, title: run.artifact.title });
+  }
+  if (capability?.object) {
+    const key = objectKey(capability.object);
+    if (!objects.has(key)) objects.set(key, {
+      ref: capability.object,
+      title: installedPlugins?.find(plugin => plugin.identifier === capability.object?.pluginId)?.name ?? capability.object.id,
+    });
+  }
 
   const boundAgent = activeSessionAgentAppId
     ? agentApps.find((agent) => agent.id === activeSessionAgentAppId) ?? null
@@ -85,18 +109,20 @@ export function ChatRoute({
     }),
     [agentApps.length, installedPlugins, modelLabel, modelReady],
   );
+  const turnsById = useMemo(() => new Map(sessionTurns.map((turn) => [turn.id, turn])), [sessionTurns]);
   const renderMessages = useMemo(
     () =>
-      sessionMessages.map<RenderMessage>((message) => ({
+      sessionMessages.filter(message =>
+        message.role !== "user" || message.turnId == null || turnsById.get(message.turnId)?.workerEvent == null
+      ).map<RenderMessage>((message) => ({
         id: `message-${message.id}`,
         messageId: message.id,
         turnId: message.turnId,
         role: message.role,
         content: message.content,
       })),
-    [sessionMessages],
+    [sessionMessages, turnsById],
   );
-  const turnsById = useMemo(() => new Map(sessionTurns.map((turn) => [turn.id, turn])), [sessionTurns]);
   // Other sessions may run at the same time; only this session's run state gates its controls.
   const sessionRunning = activeSessionId != null && (runtime?.runningSessionIds.includes(activeSessionId) ?? false);
   const runningMessage = useMemo<RenderMessage | null>(() => {
@@ -137,16 +163,9 @@ export function ChatRoute({
   const continuableTurnId = latestTurn?.status === "failed" && !sessionRunning ? latestTurn.id : null;
   const canStop = sessionRunning;
 
-  async function handleBindAgent(agentAppId: number | null) {
-    if (activeSessionId == null) {
-      return;
-    }
-    await runSnapshotCommand("bind_session_agent", {
-      input: {
-        sessionId: activeSessionId,
-        agentAppId,
-      },
-    });
+  function handleBindAgent(id: number | null) {
+    const worker = agentApps.find(a => a.id === id && id !== 1);
+    if (worker) setDraft(`@${worker.name} ${draft}`);
   }
 
   async function handleSend(mode: ComposerMode | null) {
@@ -162,10 +181,12 @@ export function ChatRoute({
         sessionId,
         text: withModePrompt(draft, mode),
         images: composerImages,
+        promptId: promptId || undefined,
       },
     });
     setDraft("");
     setComposerImages([]);
+    setPromptId("");
   }
 
   async function handleRetry(messageId: number) {
@@ -253,7 +274,7 @@ export function ChatRoute({
       onDraftChange={setDraft}
       onComposerImagesChange={setComposerImages}
       onFiles={(files) => runChatAction(handleComposerFileChange(files))}
-      onBindAgent={(agentAppId) => runChatAction(handleBindAgent(agentAppId))}
+      onBindAgent={(agentAppId) => handleBindAgent(agentAppId)}
       onCreateSession={() => runChatAction(onCreateSession())}
       onOpenSettings={onOpenSettings}
       inspectorOpen={inspectorOpen}
@@ -264,6 +285,24 @@ export function ChatRoute({
       onContinue={(turnId) => runChatAction(handleContinue(turnId))}
       canStop={canStop}
       onStop={() => runChatAction(handleStop())}
+      renderTurnTasks={turnId => capability?.runs.filter(run => run.turnId === turnId).slice().reverse().map(run =>
+        <CapabilityRun key={run.id} run={run} onOpen={onOpenArtifact} onChange={reloadTools} />)}
+      composerContext={<div className="mb-1 flex flex-wrap items-center gap-2 px-1 text-xs">
+        {objects.size > 0 && (
+          <select className="max-w-48 rounded border border-[var(--line)] bg-[var(--surface)] px-2 py-1" aria-label={t("Current object")}
+            value={capability?.object ? objectKey(capability.object) : ""} onChange={event => runChatAction(invoke("capability_focus", {
+              input: { sessionId: activeSessionId, object: objects.get(event.target.value)?.ref ?? null },
+            }).then(reloadTools))}>
+            <option value="">{t("No linked object")}</option>
+            {[...objects].map(([id, object]) => <option key={id} value={id}>{object.title}</option>)}
+          </select>
+        )}
+        <select className="max-w-48 rounded border border-[var(--line)] bg-[var(--surface)] px-2 py-1"
+          aria-label={t("Prompt template")} value={promptId} onFocus={() => void reloadPrompts()} onChange={event => setPromptId(event.target.value)}>
+          <option value="">{t("Prompt template")}</option>
+          {prompts.map(prompt => <option key={prompt.id} value={prompt.id}>{prompt.title}</option>)}
+        </select>
+      </div>}
     />
   );
 }

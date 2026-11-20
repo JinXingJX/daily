@@ -24,7 +24,7 @@ import {
   StepForward
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { Suspense, lazy, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, Suspense, lazy, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { RenderMessage } from "./chatTypes";
 import { t } from "@/i18n";
 
@@ -41,6 +41,7 @@ export const MessageFeed = memo(function MessageFeed({
   retryMessageId,
   continuableTurnId,
   onContinue,
+  renderTurnTasks,
 }: {
   messages: RenderMessage[];
   runningMessage: RenderMessage | null;
@@ -50,6 +51,7 @@ export const MessageFeed = memo(function MessageFeed({
   retryMessageId: number | null;
   continuableTurnId: number | null;
   onContinue: (turnId: number) => void;
+  renderTurnTasks?: (turnId: number) => ReactNode;
 }) {
   // The continue action sits on the turn's last assistant message (its failure reply).
   const continueMessageId =
@@ -104,8 +106,8 @@ export const MessageFeed = memo(function MessageFeed({
   }, [useVirtualization]);
 
   const card = (message: RenderMessage, animated: boolean) => (
+    <Fragment key={message.id}>
     <MessageCard
-      key={message.id}
       message={message}
       turn={message.turnId != null ? turnsById.get(message.turnId) ?? null : null}
       eventViews={eventViewsForMessage(message, turnsById)}
@@ -115,6 +117,10 @@ export const MessageFeed = memo(function MessageFeed({
       onContinue={message.id === continueMessageId ? onContinue : undefined}
       animated={animated}
     />
+    {message.role === "user" && message.turnId != null && renderTurnTasks && (
+      <div className="mx-auto w-full max-w-[45rem]">{renderTurnTasks(message.turnId)}</div>
+    )}
+    </Fragment>
   );
 
   return (

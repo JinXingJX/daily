@@ -1,3 +1,4 @@
+@import "./styles/workers.css";
 @import "tailwindcss";
 
 /* Section files are imported in cascade order; later sections (motion, responsive) override earlier ones. */

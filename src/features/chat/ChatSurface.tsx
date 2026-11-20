@@ -1,6 +1,6 @@
 import type { AgentAppConfig, AgentTurnView, ComposerImage } from "@/types";
 import { ImagePlus } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityPanel } from "./ActivityPanel";
 import { ChatReadiness, ComposerMode, RenderMessage, SettingsTarget } from "./chatTypes";
 import { Composer } from "./Composer";
@@ -44,6 +44,8 @@ type ChatSurfaceProps = {
   onContinue: (turnId: number) => void;
   canStop: boolean;
   onStop: () => void;
+  composerContext?: ReactNode;
+  renderTurnTasks?: (turnId: number) => ReactNode;
 };
 
 export function ChatSurface(props: ChatSurfaceProps) {
@@ -64,7 +66,8 @@ export function ChatSurface(props: ChatSurfaceProps) {
     requestAnimationFrame(() => composerRef.current?.focus());
   };
 
-  const composer = (
+  const composer = (<>
+    {props.composerContext}
     <Composer
       textareaRef={composerRef}
       activeSessionId={props.activeSessionId}
@@ -90,7 +93,7 @@ export function ChatSurface(props: ChatSurfaceProps) {
       canStop={props.canStop}
       onStop={props.onStop}
     />
-  );
+  </>);
 
   return (
     <div className="chat-workspace relative flex min-h-0 flex-1 overflow-hidden">
@@ -138,6 +141,7 @@ export function ChatSurface(props: ChatSurfaceProps) {
               onRetry={props.onRetry}
               continuableTurnId={props.continuableTurnId}
               onContinue={props.onContinue}
+              renderTurnTasks={props.renderTurnTasks}
             />
             <div className="composer-dock">
               <div className="mx-auto w-full max-w-[45rem]">{composer}</div>

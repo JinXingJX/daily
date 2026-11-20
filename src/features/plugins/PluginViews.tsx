@@ -1,5 +1,5 @@
 import { CircleAlert, RotateCcw } from "lucide-react";
-import { pluginDesignStyles, type PluginTheme, type PluginViewContext } from "@daily/plugin-sdk";
+import { pluginDesignStyles, type PluginTheme, type PluginViewContext, type PluginViewTarget } from "@daily/plugin-sdk";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
@@ -11,8 +11,9 @@ type PluginViewsProps = {
   /** Views of enabled plugins. */
   views: PluginMainView[];
   /** The view on screen, or null while a core page is shown. */
-  active: { pluginId: string; viewId: string } | null;
+  active: { pluginId: string; viewId: string; target?: PluginViewTarget } | null;
   theme: PluginTheme;
+  onOpenConversation?: (pluginId: string, target: PluginViewTarget, message?: string) => Promise<void>;
 };
 
 const viewKey = (pluginId: string, viewId: string) => `${pluginId}:${viewId}`;
@@ -21,7 +22,7 @@ const viewKey = (pluginId: string, viewId: string) => `${pluginId}:${viewId}`;
  * Hosts plugin views. A view mounts the first time it is opened and then stays mounted, hidden
  * while another page is shown, so switching back is instant and keeps its state.
  */
-export function PluginViews({ views, active, theme }: PluginViewsProps) {
+export function PluginViews({ views, active, theme, onOpenConversation }: PluginViewsProps) {
   const [opened, setOpened] = useState<string[]>([]);
   const activeKey = active ? viewKey(active.pluginId, active.viewId) : null;
   if (activeKey && !opened.includes(activeKey)) setOpened([...opened, activeKey]);
@@ -29,7 +30,8 @@ export function PluginViews({ views, active, theme }: PluginViewsProps) {
   const available = new Map(views.map((item) => [viewKey(item.plugin.identifier, item.view.id), item]));
   return opened.map((key) => {
     const item = available.get(key);
-    return item ? <PluginViewSurface key={key} item={item} active={key === activeKey} theme={theme} /> : null;
+    const visible = key === activeKey;
+    return item ? <PluginViewSurface key={key} item={item} active={visible} theme={theme} target={visible ? active?.target : undefined} onOpenConversation={onOpenConversation} /> : null;
   });
 }
 
@@ -42,17 +44,18 @@ type LiveView = {
   focused: HTMLElement | null;
   themeListeners: Set<(theme: PluginTheme) => void>;
   visibilityListeners: Set<(visible: boolean) => void>;
+  targetListeners: Set<(target: PluginViewTarget | undefined) => void>;
 };
 
-function PluginViewSurface({ item, active, theme }: { item: PluginMainView; active: boolean; theme: PluginTheme }) {
+function PluginViewSurface({ item, active, theme, target, onOpenConversation }: { item: PluginMainView; active: boolean; theme: PluginTheme; target?: PluginViewTarget; onOpenConversation?: PluginViewsProps["onOpenConversation"] }) {
   const { plugin, view } = item;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [state, setState] = useState<SurfaceState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const generation = useSyncExternalStore(pluginRuntime.subscribe, () => pluginRuntime.generation(plugin.identifier));
-  const latest = useRef({ plugin, theme, active });
-  latest.current = { plugin, theme, active };
-  const live = useRef<LiveView>({ context: null, container: null, focused: null, themeListeners: new Set(), visibilityListeners: new Set() });
+  const latest = useRef({ plugin, theme, active, target, onOpenConversation });
+  latest.current = { plugin, theme, active, target, onOpenConversation };
+  const live = useRef<LiveView>({ context: null, container: null, focused: null, themeListeners: new Set(), visibilityListeners: new Set(), targetListeners: new Set() });
 
   useEffect(() => {
     const element = hostRef.current;
@@ -84,6 +87,7 @@ function PluginViewSurface({ item, active, theme }: { item: PluginMainView; acti
           root,
           theme: latest.current.theme,
           visible: latest.current.active,
+          target: latest.current.target,
           signal: controller.signal,
           addStyles(css) {
             let sheet = instance.styles.get(css);
@@ -96,6 +100,8 @@ function PluginViewSurface({ item, active, theme }: { item: PluginMainView; acti
           },
           onThemeChange: (listener) => subscribe(current.themeListeners, listener),
           onVisibilityChange: (listener) => subscribe(current.visibilityListeners, listener),
+          openConversation: async (object, message) => { await latest.current.onOpenConversation?.(plugin.identifier, object, message); },
+          onTargetChange: (listener) => subscribe(current.targetListeners, listener),
         };
         current.context = context;
         current.container = container;
@@ -125,6 +131,7 @@ function PluginViewSurface({ item, active, theme }: { item: PluginMainView; acti
       root.removeEventListener("focusin", rememberFocus);
       current.themeListeners.clear();
       current.visibilityListeners.clear();
+      current.targetListeners.clear();
       root.replaceChildren();
       root.adoptedStyleSheets = [];
     };
@@ -148,6 +155,13 @@ function PluginViewSurface({ item, active, theme }: { item: PluginMainView; acti
       (focused?.isConnected ? focused : container).focus({ preventScroll: true });
     }
   }, [active]);
+
+  useEffect(() => {
+    const { context, targetListeners } = live.current;
+    if (!context || context.target === target) return;
+    context.target = target;
+    notify(targetListeners, target);
+  }, [target]);
 
   return (
     <div className={active ? "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "hidden"}>

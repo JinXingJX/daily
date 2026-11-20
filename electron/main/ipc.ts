@@ -28,7 +28,7 @@ export type DesktopIpcHost<Workspace> = {
  */
 export function registerDesktopIpc<Workspace>(host: DesktopIpcHost<Workspace>): void {
   ipcMain.handle("daily:invoke", async (event, payload: { command?: unknown; args?: unknown }) => {
-    if (!isDesktopCommand(payload?.command)) {
+    if (!isDesktopCommand(payload?.command) || payload.command === "plugin_media_register" || payload.command === "plugin_media_source") {
       return {
         ok: false,
         error: { code: "command_not_allowed", message: "Desktop command is not allowed." },

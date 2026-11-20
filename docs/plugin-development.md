@@ -96,6 +96,7 @@ Rejected calls throw an `Error` with a `code` matching the host's error codes (`
 | `storage` | `get`, `set`, `remove`, `list`, `compareAndSet(key, expected, value)`, `compareAndRemove(key, expected)` — small JSON values per plugin; compare-and-swap is atomic across views |
 | `files` | `readText`, `writeText`, `readBase64`, `writeBase64`, `remove`, `list`, `ensureDir` — a private folder at `.daily/plugin-files/<plugin>/` |
 | `workspace` | `readText`, `writeText`, `list`, `ensureDir`, `removeFile`, `copyFromPluginFiles(from, to)` — workspace files, relative paths only, `.daily` is not accessible |
+| `media` | `pick`, `list`, `get`, `url`, `relink`, `relinkDirectory`, `registerPluginFile`, `prepareImage`, `readText`, `copyToWorkspace`, `remove` — host-owned local file references; imports do not copy original media |
 | `image` | `status()`; `generate({ prompt, model, size, quality, n, references, outputDir, ... })` — GPT Image 2.6 on the user's OpenAI key. The key never reaches the plugin; images are saved under `outputDir` and their paths returned. Billed per call and never retried by the host |
 | `network` | `fetch(url, { timeoutMs, headers })` — public HTTP(S) only, 2 MiB response cap |
 | `model` | `list()` — configured providers and models (no credentials); `invoke({ prompt, system, model, temperature, maxOutputTokens, reasoningEffort, images })` — `images` are up to 4 plugin-private paths, for providers whose `acceptsImages` is true. Resolves to `{ text, stopReason, usage }`: `stopReason` is `"max_tokens"` when the text was cut off, and `usage` holds token counts when the provider reports them |
@@ -230,3 +231,72 @@ Event view titles and runtime status come from the Rust runtime in English. Call
 2. Run `npm run gen:protocol` to update `packages/plugin-sdk/src/methods.generated.ts`.
 3. Expose it in `packages/plugin-sdk/src/host.ts` and type it in `DailyPluginApi` (`index.ts`).
 4. `npm test` checks that the bridge and the Rust method table match.
+
+## Referencing large local media
+
+Use `host.media.pick({ kind: "video" })` to open the native picker. The host stores a canonical file reference and returns metadata, including an opaque `id`, original `path`, `bytes`, `mime`, `available` and `changed`. No source bytes cross the JSONL bridge. Supported kinds are `video`, `image`, `audio` and `document`.
+
+`media.url(id)` returns a `daily-media:` URL suitable for a video/audio/image element. Videos support byte ranges and seeking; set `crossOrigin="anonymous"` before assigning the URL when sampling frames to canvas. The host revalidates the plugin and source on every request. URLs stop working when a workspace closes or a plugin is disabled. Supported extensions: MP4/M4V/MOV/WebM, PNG/JPEG/WebP, WAV/MP3/M4A/Ogg, TXT/Markdown/JSON/CSV/SRT/VTT; browser codec support still determines playback.
+
+`media.get` and `media.list` detect missing files and size/mtime changes. `media.relink(id)` opens the picker while retaining the stable reference id. `media.relinkDirectory()` matches direct children of a selected folder by unique name and original byte size, returning `{linked, missing}`; ambiguous names require individual relinking. `media.remove` only removes the reference, never the original file.
+
+For locally generated assets, use `media.registerPluginFile(path)`. For a file already inside the public workspace, use `media.registerWorkspaceFile(relativePath)`; workspace traversal, symlink escape and Daily's private directories remain blocked. Both register a reference without copying. Re-registering an unchanged path reuses its ID; a changed size/mtime creates a new reference so previous versions remain marked as changed. `workspace.list` includes `modifiedAt` in Unix milliseconds for file-stability checks. Model APIs accept plugin-private image paths: `media.prepareImage(id)` stages a reference image (at most 15 MiB) and returns such a path. `media.readText(id)` reads a selected text document with the existing 16 MiB text limit.
+
+Export references by storing the media paths in JSON/CSV. Only when collecting a self-contained package, call `media.copyToWorkspace(id, relativePath)`. It copies on disk with bounded memory and atomically replaces the destination. `workspace.copyFromPluginFiles` uses the same streaming copy and no longer has the former 64 MiB cap. Neither copy API sends file contents through RPC; existing base64 and JSONL limits remain unchanged.
+
+### Native tools and Prompt templates
+
+Use `contributes.tools` in `plugin.json` for tool definitions. Each definition contains `id`, `title`, `description`, `inputSchema` and `effect` (`read`, `write`, `proposal` or `workflow`). A tool that acts on an object declares `targetKind` and accepts a `target` argument with `pluginId`, `kind` and `id`. Declare `delegatable` for a scoped tool a child can use. The host enforces the scope and handles user approval for delegated writes and proposals.
+
+Register the declared IDs with the SDK's `registerTools()` from `activate` and return its cleanup. Each handler receives the durable task context and validated arguments. Use the task ID to make a retried write idempotent, and validate the expected object revision inside the domain operation. Use `workflow` for work that should continue after the chat turn. A completed tool result can return an `artifact` to link directly to a saved object or proposal.
+
+Tool schemas support basic value types, object properties, required keys, boolean `additionalProperties`, array items and enums. Put domain rules and additional validation in the handler.
+
+Declare template metadata and instructions in `contributes.prompts`. A template has `id`, `title`, `summary`, `tags` and `body`. Daily lists enabled plugin templates alongside personal templates. Tool access is governed by the host's active bindings.
+
+Use `context.openConversation(target)` from a view to open the main conversation for that object. Read `context.target` and subscribe to `context.onTargetChange` to open an object linked from a result.
+
+### Legacy worker conversations
+
+A startup plugin publishes roles with `host.workers.register`. Each role has
+an ID, name, description and business objects with stable IDs and readable
+titles. Return the cleanup from `host.workers.handle` during deactivation.
+The handler receives a task context and a worker message containing
+`role`, `scope`, `message` and `sessionId`. Pass the session ID when starting
+`agent.task`. Use the task ID as the stream ID to display live progress in
+the host conversation. The SDK’s `startWorkersForPlugin` helper refreshes
+the directory as business objects change.
+
+Call `host.workers.send` to send a message from a plugin view. Pass the
+existing session ID to continue a conversation. For a domain task with its
+own handler, set the `worker` field on `tasks.submit`. Daily attaches the
+session ID and original message to the handler input as `sessionId` and
+`workerMessage`. Use `observeTasks` and the regular `agent.session` API
+to read the same records from a plugin view. Set stable operation keys
+and persist domain results before completing the task.
+
+The Router receives terminal events for work it delegated. A plugin’s
+scheduled runs use their own business-object threads.
+
+For a task that saves an object the user can open, include an `artifact`
+reference in the completed result after the domain write succeeds.
+
+```ts
+return {
+  status: "completed",
+  result: {
+    artifact: {
+      viewId: "journal.main",
+      target: { kind: "entry", id: entry.id },
+      title: entry.title,
+    },
+  },
+};
+```
+
+The host shows the title and opens a view declared by the task's plugin. In
+`mount`, read `context.target` and optionally subscribe to
+`context.onTargetChange` to focus another object while the view remains
+mounted. Treat the target ID as plugin-local and resolve it against the
+current workspace data. Keep the output title short and suitable for display
+in the originating conversation.

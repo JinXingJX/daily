@@ -588,6 +588,13 @@ where
                                     tool_id: tool_id.clone(),
                                     rationale: rationale.clone(),
                                     input: input.clone(),
+                                    invocation: Some(crate::tools::ToolInvocation {
+                                        run_id: task.execution.identity.run_id.clone(),
+                                        call_id: record.call_id.clone(),
+                                        ply,
+                                        index,
+                                    }),
+                                    delegated_scope: None,
                                 },
                             )
                             .await
@@ -810,6 +817,8 @@ async fn run_parallel_safe_tools(
                 tool_id: call.tool_id.clone(),
                 rationale: rationale.to_string(),
                 input: call.arguments.clone(),
+                invocation: None,
+                delegated_scope: None,
             },
         )
     }))
@@ -1042,7 +1051,10 @@ pub(super) fn model_tool_definitions(task: &AgentTask) -> Vec<ModelToolDefinitio
         })
         .collect::<Vec<_>>();
     if task.sub_agents.allow_create {
-        definitions.push(agent_create_definition(&task.tools));
+        definitions.push(agent_create_definition(
+            &task.tools,
+            task.sub_agents.isolate_context,
+        ));
     }
     definitions.extend(task.sub_agents.agents.iter().map(|spec| ModelToolDefinition {
         id: spec.tool_id(),

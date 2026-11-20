@@ -68,6 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         description: "Review implementation plans".into(),
         instructions: "Review the plan and return concrete findings.".into(),
         tools: Vec::new(),
+        object_scope: None,
         max_iterations: Some(4),
     });
     let result = run_agent_task(task, |event| {

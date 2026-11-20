@@ -34,7 +34,11 @@ export type PluginMainView = {
   view: PluginViewContribution;
 };
 
+import { WorkerFolder, type WorkerThread } from "@/features/workers/WorkerChat";
+
 type NavigationProps = {
+  workerThreads?: WorkerThread[];
+  workerOwners?: string[];
   activeRoute: AppRoute;
   pluginViews: PluginMainView[];
   onRouteChange: (route: AppRoute) => void;
@@ -169,6 +173,31 @@ export function Sidebar(props: SidebarProps) {
     };
   }, [workspaceMenuOpen]);
 
+  function renderWorkbench({ plugin, view }: PluginMainView) {
+    const Icon = pluginViewIcon(view);
+    const active = pluginViewActive(props.activeRoute, { plugin, view });
+    return (
+      <button key={view.id} type="button" title={view.title}
+        className={cn("sidebar-row", active && "sidebar-row-active")}
+        aria-current={active ? "page" : undefined}
+        onClick={() => props.onRouteChange(pluginViewRoute(plugin.identifier, view.id))}>
+        <Icon className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{view.title}</span>
+      </button>
+    );
+  }
+
+  function renderWorkerFolder(owner: string) {
+    const views = props.pluginViews.filter(item => item.plugin.identifier === owner);
+    return <WorkerFolder key={owner}
+      title={views[0]?.plugin.name ?? (owner === "daily.configured" ? t("Custom agents") : owner)}
+      threads={(props.workerThreads ?? []).filter(thread => thread.owner === owner)}
+      active={props.activeRoute.kind === "worker" && props.activeRoute.owner === owner ? props.activeRoute.id : undefined}
+      workbench={views.map(renderWorkbench)}
+      onNew={() => props.onRouteChange({ kind: "worker", owner })}
+      onOpen={id => props.onRouteChange({ kind: "worker", owner, id })}/>;
+  }
+
   return (
     <aside className="app-sidebar relative flex min-h-0 flex-col overflow-hidden" aria-label={t("Tasks")}>
       <div className="flex shrink-0 flex-col gap-0.5 px-2 pb-2 pt-1">
@@ -211,28 +240,12 @@ export function Sidebar(props: SidebarProps) {
                 <Plus className="size-3.5" />
               </button>
             </h2>
-            {props.pluginViews.map((item) => {
-              const Icon = pluginViewIcon(item.view);
-              const active = pluginViewActive(props.activeRoute, item);
-              return (
-                <button
-                  key={`${item.plugin.identifier}:${item.view.id}`}
-                  type="button"
-                  className={cn("sidebar-row", active && "sidebar-row-active")}
-                  aria-current={active ? "page" : undefined}
-                  title={item.view.title}
-                  onClick={() => props.onRouteChange(pluginViewRoute(item.plugin.identifier, item.view.id))}
-                >
-                  <span className="sidebar-row-icon">
-                    <Icon className="size-4" />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{item.view.title}</span>
-                </button>
-              );
-            })}
+            {props.workerOwners?.filter(owner => owner !== "daily.configured").map(owner => renderWorkerFolder(owner))}
+            {props.pluginViews.filter(({ plugin }) => !props.workerOwners?.includes(plugin.identifier)).map(renderWorkbench)}
           </section>
         ) : null}
 
+        {props.workerOwners?.includes("daily.configured") ? renderWorkerFolder("daily.configured") : null}
         <section className="flex flex-col gap-0.5" aria-labelledby="sidebar-tasks">
           <h2 id="sidebar-tasks" className="sidebar-section-label">
             <span>{t("Tasks")}</span>

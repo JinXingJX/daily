@@ -465,6 +465,8 @@ pub(crate) async fn execute_hook_agent(
 ) -> HookAgentCard {
     let model_config = effective_model_config(&base_model_config, Some(&agent_app));
     let runtime_input = TurnRuntimeInput {
+            capability_resume: None,
+        host_tools: Vec::new(),
         execution: Some(execution),
         runtime_checkpoint: None,
         agent: effective_agent_config(&base_agent_config, Some(&agent_app), &manifests),

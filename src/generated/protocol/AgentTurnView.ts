@@ -5,4 +5,4 @@ import type { ModelUsage } from "./ModelUsage";
 import type { PendingAsyncToolState } from "./PendingAsyncToolState";
 import type { TurnStatus } from "./TurnStatus";
 
-export type AgentTurnView = { id: number, prompt: string, response: string, strategy: string, status: TurnStatus, partialResponse: string, steps: Array<DecisionStep>, eventViews: Array<AgentEventView>, agentAppId: number | null, agentName: string | null, pendingAsyncTool: PendingAsyncToolState | null, usage: ModelUsage | null, errorCode: string | null, };
+export type AgentTurnView = { workerEvent?: number, id: number, prompt: string, response: string, strategy: string, status: TurnStatus, partialResponse: string, steps: Array<DecisionStep>, eventViews: Array<AgentEventView>, agentAppId: number | null, agentName: string | null, pendingAsyncTool: PendingAsyncToolState | null, usage: ModelUsage | null, errorCode: string | null, };

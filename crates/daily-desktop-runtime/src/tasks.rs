@@ -17,6 +17,12 @@ const MAX_ACTIVE: usize = 4;
 pub(crate) struct Task {
     #[serde(default)]
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capability_tool: Option<String>,
     pub id: String,
     pub plugin_id: String,
     pub kind: String,
@@ -29,6 +35,8 @@ pub(crate) struct Task {
     pub progress: Value,
     #[serde(default)]
     pub result: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifact: Option<Value>,
     pub error: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -62,9 +70,17 @@ impl Task {
                     "entryId",
                     "interaction",
                     "pendingMessage",
+                    "reason",
                 ]
                 .contains(&key.as_str())
             });
+        }
+        if self.status == "completed" {
+            if let Some(artifact) = artifact_reference(&self.result) {
+                value["artifact"] = artifact;
+            }
+        } else {
+            value.as_object_mut().unwrap().remove("artifact");
         }
         value
     }
@@ -83,6 +99,22 @@ impl Task {
     }
 }
 
+fn artifact_reference(result: &Value) -> Option<Value> {
+    let artifact = result.get("artifact")?;
+    let view_id = artifact["viewId"].as_str()?;
+    let title = artifact["title"].as_str()?;
+    let target = &artifact["target"];
+    let kind = target["kind"].as_str()?;
+    let id = target["id"].as_str()?;
+    if [(view_id, 128), (title, 800), (kind, 80), (id, 256)]
+        .iter()
+        .any(|(text, limit)| text.trim().is_empty() || text.len() > *limit)
+    {
+        return None;
+    }
+    Some(json!({"viewId":view_id, "title":title, "target":{"kind":kind, "id":id}}))
+}
+
 pub(crate) struct TaskStore(Mutex<Connection>);
 
 impl TaskStore {
@@ -98,6 +130,23 @@ impl TaskStore {
         connection
             .execute_batch(
                 "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+             CREATE TABLE IF NOT EXISTS worker_requests (owner TEXT NOT NULL, key TEXT NOT NULL, request TEXT NOT NULL, session TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(owner,key));
+             CREATE TABLE IF NOT EXISTS worker_outbox (cursor INTEGER PRIMARY KEY,task TEXT NOT NULL,parent INTEGER NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS worker_manual_threads (session TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS worker_threads (session TEXT PRIMARY KEY, owner TEXT NOT NULL, role TEXT NOT NULL, scope TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS worker_objects ON worker_threads(owner,role,scope);
+             CREATE TABLE IF NOT EXISTS worker_messages (task TEXT PRIMARY KEY, session TEXT NOT NULL, parent INTEGER, origin_turn INTEGER);
+             CREATE INDEX IF NOT EXISTS worker_parents ON worker_messages(parent,session);
+             CREATE TABLE IF NOT EXISTS capability_calls (
+               id TEXT PRIMARY KEY, session INTEGER NOT NULL, turn INTEGER NOT NULL,
+               owner TEXT NOT NULL, payload TEXT NOT NULL, task TEXT,
+               status TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS capability_session ON capability_calls(session, turn);
+             CREATE TABLE IF NOT EXISTS capability_focus (
+               session INTEGER PRIMARY KEY, object TEXT NOT NULL, after_turn INTEGER NOT NULL, updated INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS capability_grants (
+               session INTEGER NOT NULL, turn INTEGER NOT NULL, owner TEXT NOT NULL,
+               tool TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(session,turn,owner,tool,target));
              CREATE TABLE IF NOT EXISTS tasks (
                id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, request_key TEXT NOT NULL,
                data TEXT NOT NULL, summary TEXT NOT NULL, UNIQUE(plugin_id, request_key));
@@ -112,6 +161,15 @@ impl TaskStore {
                PRIMARY KEY(task_id, operation_key));",
             )
             .map_err(err)?;
+        let origin_column: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('worker_messages') WHERE name='origin_turn')",
+            [],|row| row.get(0),
+        ).map_err(err)?;
+        if !origin_column {
+            connection
+                .execute_batch("ALTER TABLE worker_messages ADD COLUMN origin_turn INTEGER;")
+                .map_err(err)?;
+        }
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(err)?;
@@ -154,7 +212,7 @@ impl TaskStore {
         Ok(store)
     }
 
-    fn transaction<T>(
+    pub(crate) fn transaction<T>(
         &self,
         action: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -187,7 +245,7 @@ impl TaskStore {
             let previous = db.query_row("SELECT method,payload,status,result,error,attempt FROM task_operations WHERE task_id=? AND operation_key=?", params![task.id,key], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,u32>(5)?))).optional().map_err(err)?;
             if let Some((old_method, old_input, status, result, error, attempt)) = previous {
                 if old_method != method || old_input != input { return Err("Task operation key was reused with different parameters.".into()); }
-                if status == "failed" && method != "image.generate" && task.attempt > u64::from(attempt) {
+                if (status == "retry_pending" || (status == "failed" && method != "image.generate")) && task.attempt > u64::from(attempt) {
                     db.execute("UPDATE task_operations SET status='running',result=NULL,error=NULL,attempt=? WHERE task_id=? AND operation_key=?", params![task.attempt as i64,task.id,key]).map_err(err)?;
                     return Ok((true,json!({"status":"running"})));
                 }
@@ -246,7 +304,7 @@ impl TaskStore {
     }
 }
 
-fn handle_rpc(
+pub(crate) fn handle_rpc(
     db: &Connection,
     plugin: &str,
     method: &str,
@@ -295,6 +353,16 @@ fn handle_rpc(
             }
             let now = unix_timestamp();
             let mut task = Task {
+                capability_tool: (kind == "daily.capability").then(|| input["toolId"].as_str()).flatten().map(str::to_owned),
+                worker_role: payload
+                    .pointer("/worker/role")
+                    .or_else(|| input.get("role"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                worker_session_id: input
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 title: payload
                     .get("title")
                     .and_then(Value::as_str)
@@ -313,6 +381,7 @@ fn handle_rpc(
                 cursor: 0,
                 progress: Value::Null,
                 result: Value::Null,
+                artifact: None,
                 error: None,
                 created_at: now,
                 updated_at: now,
@@ -400,6 +469,10 @@ fn handle_rpc(
                 {
                     continue;
                 }
+                let blocked: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM worker_messages m JOIN worker_messages other ON other.session=m.session JOIN tasks t ON t.id=other.task WHERE m.task=? AND other.task!=m.task AND (json_extract(t.summary,'$.status') IN ('running','cancelling','waiting_input') OR (other.rowid<m.rowid AND json_extract(t.summary,'$.status')='queued')))", [&task.id], |r| r.get(0)).map_err(err)?;
+                if blocked {
+                    continue;
+                }
                 task = load(db, plugin, &task.id)?;
                 task.status = "running".into();
                 task.attempt += 1;
@@ -444,6 +517,18 @@ fn handle_rpc(
                         )?
                     {
                         return Err("Another task with this exclusive key is active.".into());
+                    }
+                    if method == "tasks.retry" {
+                        let retry_images = match payload.get("retryImageRequests") {
+                            None => false,
+                            Some(Value::Bool(value)) => *value,
+                            Some(_) => return Err("retryImageRequests must be a boolean.".into()),
+                        };
+                        if retry_images {
+                            // Explicit consent for one new attempt only. Keep completed and
+                            // still-running operations, and retain the checkpoint and inputs.
+                            db.execute("UPDATE task_operations SET status='retry_pending' WHERE task_id=? AND method='image.generate' AND status IN ('failed','interrupted')", [&task.id]).map_err(err)?;
+                        }
                     }
                     task.status = "queued".into();
                     task.error = None;
@@ -592,6 +677,16 @@ fn save(db: &Connection, task: &mut Task) -> Result<(), String> {
     )
     .map_err(err)?;
     write_task(db, task)?;
+    if matches!(
+        task.status.as_str(),
+        "waiting_input" | "completed" | "failed" | "interrupted" | "cancelled"
+    ) {
+        let body = task
+            .error
+            .clone()
+            .unwrap_or_else(|| task.result.to_string());
+        db.execute("INSERT INTO worker_outbox SELECT ?,task,parent,?,? FROM worker_messages WHERE task=? AND parent IS NOT NULL",params![task.cursor as i64,task.status,body.chars().take(4000).collect::<String>(),task.id]).map_err(err)?;
+    }
     db.execute("DELETE FROM task_events WHERE plugin_id=?1 AND seq < (SELECT seq FROM task_events WHERE plugin_id=?1 ORDER BY seq DESC LIMIT 1 OFFSET 999)",[&task.plugin_id]).map_err(err)?;
     Ok(())
 }
@@ -689,7 +784,8 @@ mod tests {
         let claimed = claim(&store);
         let mut finish = auth(&claimed);
         finish["status"] = json!("completed");
-        finish["result"] = json!({"text":"finished without a page"});
+        let artifact = json!({"viewId":"writer.main","target":{"kind":"proposal","id":"draft-1"},"title":"Chapter 1"});
+        finish["result"] = json!({"text":"finished without a page","artifact":artifact});
         store.rpc("writer", "tasks.finish", finish).unwrap();
         drop(store);
         let reopened = TaskStore::open(&root).unwrap();
@@ -698,6 +794,9 @@ mod tests {
             .unwrap();
         assert_eq!(task["status"], "completed");
         assert_eq!(task["result"]["text"], "finished without a page");
+        let list = reopened.rpc("writer", "tasks.list", json!({})).unwrap();
+        assert_eq!(list["tasks"][0]["artifact"], artifact);
+        assert!(list["tasks"][0]["result"].is_null());
         assert!(task.get("leaseToken").is_none());
     }
 
@@ -779,6 +878,98 @@ mod tests {
     }
 
     #[test]
+    fn image_retries_require_explicit_consent_and_preserve_completed_operations() {
+        let store = TaskStore::open(&root()).unwrap();
+        let task = submit(&store, "one");
+        let first = claim(&store);
+        let mut operation = auth(&first);
+        operation["method"] = json!("image.generate");
+        operation["payload"] = json!({"prompt":"x"});
+        operation["operationKey"] = json!("done");
+        assert!(store.begin_operation("writer", &operation).unwrap().0);
+        store
+            .complete_operation(
+                task["id"].as_str().unwrap(),
+                "done",
+                Ok(json!({"file":"saved.png"})),
+            )
+            .unwrap();
+        operation["operationKey"] = json!("failed");
+        assert!(store.begin_operation("writer", &operation).unwrap().0);
+        store
+            .complete_operation(
+                task["id"].as_str().unwrap(),
+                "failed",
+                Err("Image request failed; outcome unknown.".into()),
+            )
+            .unwrap();
+        let mut finish = auth(&first);
+        finish["status"] = json!("failed");
+        store.rpc("writer", "tasks.finish", finish).unwrap();
+
+        // Normal checkpoint retries replay the saved error, without spending again.
+        store
+            .rpc("writer", "tasks.retry", json!({"taskId":task["id"]}))
+            .unwrap();
+        let second = claim(&store);
+        operation["leaseToken"] = second["leaseToken"].clone();
+        let (start, result) = store.begin_operation("writer", &operation).unwrap();
+        assert!(!start);
+        assert_eq!(result["status"], "failed");
+        let mut finish = auth(&second);
+        finish["status"] = json!("failed");
+        store.rpc("writer", "tasks.finish", finish).unwrap();
+
+        // Authorization is scoped to this task and this new attempt.
+        assert!(store
+            .rpc(
+                "other",
+                "tasks.retry",
+                json!({"taskId":task["id"],"retryImageRequests":true})
+            )
+            .is_err());
+        assert!(store
+            .rpc(
+                "writer",
+                "tasks.retry",
+                json!({"taskId":task["id"],"retryImageRequests":"true"})
+            )
+            .is_err());
+        store
+            .rpc(
+                "writer",
+                "tasks.retry",
+                json!({"taskId":task["id"],"retryImageRequests":true}),
+            )
+            .unwrap();
+        let third = claim(&store);
+        operation["leaseToken"] = third["leaseToken"].clone();
+        operation["operationKey"] = json!("done");
+        let (start, result) = store.begin_operation("writer", &operation).unwrap();
+        assert!(!start);
+        assert_eq!(result["result"]["file"], "saved.png");
+        operation["operationKey"] = json!("failed");
+        assert!(store.begin_operation("writer", &operation).unwrap().0);
+        assert!(!store.begin_operation("writer", &operation).unwrap().0);
+        store
+            .complete_operation(
+                task["id"].as_str().unwrap(),
+                "failed",
+                Err("still uncertain".into()),
+            )
+            .unwrap();
+        let mut finish = auth(&third);
+        finish["status"] = json!("failed");
+        store.rpc("writer", "tasks.finish", finish).unwrap();
+        store
+            .rpc("writer", "tasks.retry", json!({"taskId":task["id"]}))
+            .unwrap();
+        let fourth = claim(&store);
+        operation["leaseToken"] = fourth["leaseToken"].clone();
+        assert!(!store.begin_operation("writer", &operation).unwrap().0);
+    }
+
+    #[test]
     fn uncertain_external_operations_are_not_replayed_after_restart() {
         let root = root();
         let store = TaskStore::open(&root).unwrap();
@@ -799,6 +990,19 @@ mod tests {
         let (start, result) = store.begin_operation("writer", &operation).unwrap();
         assert!(!start);
         assert_eq!(result["status"], "interrupted");
+        let mut finish = auth(&new);
+        finish["status"] = json!("failed");
+        store.rpc("writer", "tasks.finish", finish).unwrap();
+        store
+            .rpc(
+                "writer",
+                "tasks.retry",
+                json!({"taskId":task["id"],"retryImageRequests":true}),
+            )
+            .unwrap();
+        let retry = claim(&store);
+        operation["leaseToken"] = retry["leaseToken"].clone();
+        assert!(store.begin_operation("writer", &operation).unwrap().0);
     }
 
     #[test]

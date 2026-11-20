@@ -34,6 +34,8 @@
     "check:agent-sdk": "node scripts/check-agent-sdk.mjs",
     "package:agent-sdk": "node scripts/package-agent-sdk.mjs",
     "test:renderer": "vitest run src",
+    "test:plugin-capabilities": "node scripts/test-plugin-capabilities.mjs",
+    "test:worker-router": "node scripts/test-worker-router.mjs",
     "test:task-runtime": "node scripts/test-task-runtime.mjs",
     "test:electron": "npm run backend:build && vitest run electron",
     "test": "npm run test:rust && npm run check:protocol && npm run test:renderer && npm run test:electron && npm run build",

@@ -55,10 +55,62 @@ pub enum PluginSourceKind {
 pub struct PluginContributions {
     pub renderers: Vec<PluginRendererContribution>,
     pub agent_tools: Vec<PluginAgentToolContribution>,
+    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<PluginToolContribution>>,
+    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompts: Option<Vec<PluginPromptContribution>>,
     pub views: Vec<PluginViewContribution>,
     pub themes: Vec<PluginThemeContribution>,
     pub hooks: Vec<PluginHookContribution>,
     pub event_view_parsers: Vec<PluginEventViewParserContribution>,
+}
+
+impl PluginContributions {
+    pub fn tools(&self) -> &[PluginToolContribution] {
+        self.tools.as_deref().unwrap_or_default()
+    }
+    pub fn prompts(&self) -> &[PluginPromptContribution] {
+        self.prompts.as_deref().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginToolContribution {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub effect: PluginToolEffect,
+    #[serde(default)]
+    pub target_kind: Option<String>,
+    #[serde(default)]
+    pub delegatable: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum PluginToolEffect {
+    Read,
+    Write,
+    Proposal,
+    Workflow,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPromptContribution {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub body: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

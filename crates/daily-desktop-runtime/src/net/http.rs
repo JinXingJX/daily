@@ -50,8 +50,11 @@ pub(crate) fn build_http_client_with_redirects(follow_redirects: bool) -> Result
 pub(crate) fn build_image_http_client(proxy: Option<&str>) -> Result<Client, String> {
     let mut builder = Client::builder()
         .redirect(Policy::none())
-        .http2_keep_alive_interval(Duration::from_secs(15))
-        .http2_keep_alive_timeout(Duration::from_secs(20))
+        // Image uploads and long generations can hit HTTP/2 stream errors along the
+        // proxy/CDN path. Choose HTTP/1 before sending a paid request: falling back
+        // after a stream failure could submit the same generation twice.
+        .http1_only()
+        .retry(reqwest::retry::never())
         .tcp_keepalive(Duration::from_secs(30));
     if let Some(proxy) = proxy {
         let proxy = reqwest::Proxy::all(proxy)
@@ -129,4 +132,54 @@ pub(crate) fn configured_ca_bundle_path() -> Option<(&'static str, PathBuf)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn image_client_offers_only_http1_through_an_https_tunnel() {
+        // Inspect the real TLS ClientHello after CONNECT. An HTTP-only test server
+        // would also pass with the old client, which negotiated h2 over HTTPS.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut connect = Vec::new();
+            while !connect.ends_with(b"\r\n\r\n") {
+                connect.push(socket.read_u8().await.unwrap());
+                assert!(connect.len() < 8192);
+            }
+            assert!(connect.starts_with(b"CONNECT image.invalid:443 HTTP/1.1\r\n"));
+            socket
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            let mut header = [0; 5];
+            socket.read_exact(&mut header).await.unwrap();
+            assert_eq!(header[0], 22, "expected a TLS handshake");
+            let mut hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+            socket.read_exact(&mut hello).await.unwrap();
+            hello
+        });
+        let client = build_image_http_client(Some(&proxy)).unwrap();
+        // The stand-in closes after the handshake; it never contacts the origin.
+        assert!(client
+            .post("https://image.invalid/v1/images/edits")
+            .timeout(Duration::from_secs(5))
+            .body("fixture")
+            .send()
+            .await
+            .is_err());
+        let hello = server.await.unwrap();
+        // ALPN extension 16, length 11, protocol list length 9, HTTP/1.1 only.
+        let alpn = b"\x00\x10\x00\x0b\x00\x09\x08http/1.1";
+        assert!(
+            hello.windows(alpn.len()).any(|bytes| bytes == alpn),
+            "image TLS must offer HTTP/1.1 without h2"
+        );
+    }
 }

@@ -2,8 +2,10 @@
 import type { PluginAgentToolContribution } from "./PluginAgentToolContribution";
 import type { PluginEventViewParserContribution } from "./PluginEventViewParserContribution";
 import type { PluginHookContribution } from "./PluginHookContribution";
+import type { PluginPromptContribution } from "./PluginPromptContribution";
 import type { PluginRendererContribution } from "./PluginRendererContribution";
 import type { PluginThemeContribution } from "./PluginThemeContribution";
+import type { PluginToolContribution } from "./PluginToolContribution";
 import type { PluginViewContribution } from "./PluginViewContribution";
 
-export type PluginContributions = { renderers: Array<PluginRendererContribution>, agentTools: Array<PluginAgentToolContribution>, views: Array<PluginViewContribution>, themes: Array<PluginThemeContribution>, hooks: Array<PluginHookContribution>, eventViewParsers: Array<PluginEventViewParserContribution>, };
+export type PluginContributions = { renderers: Array<PluginRendererContribution>, agentTools: Array<PluginAgentToolContribution>, tools?: Array<PluginToolContribution>, prompts?: Array<PluginPromptContribution>, views: Array<PluginViewContribution>, themes: Array<PluginThemeContribution>, hooks: Array<PluginHookContribution>, eventViewParsers: Array<PluginEventViewParserContribution>, };

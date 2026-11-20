@@ -243,6 +243,7 @@ fn task(base_url: String, agents: Vec<AgentToolSpec>) -> AgentTask {
         stream: false,
         sub_agents: SubAgentConfig {
             allow_create: true,
+            isolate_context: false,
             agents,
         },
         ..AgentTask::new("test", model(base_url), "do the job")
@@ -693,6 +694,8 @@ async fn dynamic_async_tool_returns_pending_execution() {
 
     let execution = tool
         .execute(AgentToolCall {
+            invocation: None,
+            delegated_scope: None,
             tool_id: "dynamic.ask".into(),
             rationale: "Need user input".into(),
             input: json!({ "question": "A or B?" }),
@@ -769,6 +772,7 @@ mod sub_agents {
             description: String::new(),
             instructions: "drafter instructions".into(),
             tools: vec!["t.lookup".into(), "t.write".into()],
+            object_scope: None,
             max_iterations: None,
         }
     }

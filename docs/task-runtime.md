@@ -19,6 +19,11 @@ SQLite database (`.daily/tasks.sqlite3`); plugin handlers start from `activate(h
 - `tasks.cancel` requests cancellation; removing a view never cancels a task.
   `tasks.retry` explicitly queues a failed/interrupted/cancelled task; `tasks.resume`
   queues a task waiting for input. Checkpoints survive both operations.
+  By default, failed/interrupted image requests retain their recorded error.
+  After the user verifies the previous outcome and accepts a possible additional
+  charge, `host.tasks.retry(taskId, { retryImageRequests: true })` authorizes one
+  new attempt for those image requests. Completed and still-running operations
+  are retained; a later failure needs fresh authorization.
 - `tasks.call` journals a model/image/agent operation under `(taskId, operationKey)`
   before running it in the sidecar. Reattaching to the same operation returns its
   recorded result. An operation interrupted by a sidecar restart is never blindly
@@ -58,3 +63,19 @@ postman simulation run postman/simulations/task-runtime/task-runtime.sim.yaml --
 ```
 
 In another terminal, run `npm run test:task-runtime`. It switches away from a running Writer task, verifies retained view state and completion, reloads the app renderer, then continues an interrupted attempt from its checkpoint after its lease expires. The scenario checks that recovery adds no duplicate model calls or conversation messages and writes a task-center screenshot and Electron log to a temporary directory. `DAILY_TASK_QA_MODEL_URL` overrides the stand-in's base URL. This exercises the app against the local stand-in, not a real provider.
+
+### Router verification
+
+Build the sidecar and renderer, then run `npm run test:worker-router`. This
+opens an isolated Electron workspace with a local model fixture. It checks
+plugin activation and discovery, background delegation, result delivery to
+the originating chat and two-way conversation continuity.
+
+
+### Native plugin tools
+
+After building the sidecar, renderer and four sibling plugins, run
+`npm run test:plugin-capabilities`. The Electron fixture uses a temporary
+workspace and a loopback model. It covers journal creation and result
+navigation, Writer child scope and approval, and saved short-drama and market
+timeline results.

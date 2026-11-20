@@ -5,6 +5,23 @@
 export type HostTextLocale = "en" | "zh-CN";
 
 const ZH_CN: Array<[string, string]> = [
+  ["retryImageRequests must be a boolean.", "图片重试选项必须是布尔值。"],
+  ["Media is offline. Relink its source file.", "素材已离线，请重新链接原文件。"],
+  ["Media source changed. Relink its source file.", "素材路径已变化，请重新链接原文件。"],
+  ["Media reference was not found.", "找不到素材引用。"],
+  ["Unsupported media file type.", "暂不支持此素材文件类型。"],
+  ["Media source must be a regular file.", "请选择普通素材文件。"],
+  ["Media source must be an absolute path.", "素材来源需要绝对路径。"],
+  ["Model reference must be an image no larger than 15 MiB.", "模型参考素材需要是不大于 15 MiB 的图片。"],
+  ["This media method requires the Daily desktop host.", "此素材操作需要在 Daily 桌面应用中执行。"],
+  ["Plugin is disabled.", "插件已停用。"],
+  ["Copy source must be a regular file.", "复制来源需要是普通文件。"],
+  ["Plugin copy source must be a regular file.", "插件复制来源需要是普通文件。"],
+  ["Cannot resolve media: {error}", "无法定位素材：{error}"],
+  ["Cannot read media registry: {error}", "无法读取素材索引：{error}"],
+  ["Cannot copy media: {error}", "无法复制素材：{error}"],
+  ["Cannot finish copy: {error}", "无法完成素材复制：{error}"],
+
   // Shared agent execution and checkpoint recovery
   ["Run cancelled.", "运行已取消。"],
   ["Run deadline exceeded.", "运行已超过截止时间。"],

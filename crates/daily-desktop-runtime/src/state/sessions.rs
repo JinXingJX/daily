@@ -190,6 +190,7 @@ impl AppState {
             session.next_turn_id += 1;
             session.running_turn_id = Some(turn_id);
             session.turns.push(AgentTurn {
+                worker_event: None,
                 id: turn_id,
                 prompt: prompt.to_string(),
                 response: String::new(),

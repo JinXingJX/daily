@@ -7,7 +7,7 @@ import type { TurnCheckpoint } from "./TurnCheckpoint";
 import type { TurnImageInput } from "./TurnImageInput";
 import type { TurnStatus } from "./TurnStatus";
 
-export type AgentTurn = { id: number, prompt: string, response: string, strategy: string, status: TurnStatus, partialResponse: string, steps: Array<DecisionStep>, eventViews: Array<AgentEventView>, images: Array<TurnImageInput>, agentAppId: number | null, agentName: string | null, pendingAsyncTool: PendingAsyncToolState | null,
+export type AgentTurn = { workerEvent?: number, id: number, prompt: string, response: string, strategy: string, status: TurnStatus, partialResponse: string, steps: Array<DecisionStep>, eventViews: Array<AgentEventView>, images: Array<TurnImageInput>, agentAppId: number | null, agentName: string | null, pendingAsyncTool: PendingAsyncToolState | null,
 /**
  * Where a failed or stopped turn continues: the tool results so far and the next ply.
  */

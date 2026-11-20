@@ -68,6 +68,8 @@ pub(crate) async fn plugin_agent_run(
             .prompt_manifests(&agent_app.mounted_plugin_ids);
         let model_config = effective_model_config(&app_state.model_config, Some(&agent_app));
         let runtime_input = TurnRuntimeInput {
+            capability_resume: None,
+            host_tools: Vec::new(),
             execution: Some(daily_agent_core::RunContext::new_with_store(
                 "plugin.agent",
                 Default::default(),
@@ -180,6 +182,8 @@ pub(crate) async fn plugin_agent_resume(
         let mut observations = pending.observations.clone();
         observations.push(observation);
         let runtime_input = TurnRuntimeInput {
+            capability_resume: None,
+            host_tools: Vec::new(),
             execution: Some(daily_agent_core::RunContext::new_with_store(
                 "plugin.agent",
                 Default::default(),

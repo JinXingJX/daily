@@ -72,6 +72,7 @@ fn child() -> AgentToolSpec {
         description: "Review a draft".into(),
         instructions: "Review precisely".into(),
         tools: vec!["draft.write".into()],
+        object_scope: None,
         max_iterations: Some(4),
     }
 }

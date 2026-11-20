@@ -1,3 +1,4 @@
+import type { PluginObjectRef } from "./capabilities";
 // A Daily plugin is an ES module whose default export comes from `definePlugin`. Daily imports
 // it into the app window, calls `activate(host)` once, and mounts each view into its own shadow
 // root when the user opens it (see src/features/plugins/ in the app).
@@ -7,6 +8,7 @@ export type HostListEntry = {
   name: string;
   isDirectory: boolean;
   size: number;
+  modifiedAt?: number;
 };
 
 export type HostContext = {
@@ -157,6 +159,7 @@ export type AgentToolDefinition = {
  * back as ordinary `tool_call` responses with `subAgent` set.
  */
 export type AgentToolSpec = {
+  objectScope?: PluginObjectRef[];
   id: string;
   name: string;
   description?: string;
@@ -188,6 +191,8 @@ export type AgentRunLimits = {
 };
 
 export type AgentTaskStartRequest = {
+  /** Execute a saved agent in its original session and tool scope. */
+  sessionAgentId?: string;
   allowHandoff?: boolean;
   /** Definition registry; root agents are selected by subAgents.agents. */
   definitions?: AgentDefinition[];
@@ -324,13 +329,48 @@ export type AgentSessionSummary = {
 export type AgentSessionMessageInput = { role: "user" | "assistant"; content: string; meta?: unknown; idempotencyKey?: string };
 
 export * from "./tasks";
+export * from "./capabilities";
+
+export type MediaReference = {
+  id: string; name: string; path: string; pluginFile: boolean; bytes: number;
+  modifiedAt: number; mime: string; available: boolean; changed: boolean;
+};
+export type MediaKind = "video" | "image" | "audio" | "document";
 
 export type DailyPluginApi = {
+  tools: { ready(token: string, toolIds: string[]): Promise<void> };
+  workers: {
+    handle(handler: import("./workers").WorkerHandler): () => void;
+    register(roles: import("./workers").WorkerRole[]): Promise<void>;
+    thread(role: string, scope: string): Promise<string>;
+    send(input: {role: string; scope?: string; sessionId?: string; message: string; requestKey: string}): Promise<{sessionId: string; task: import("./tasks").TaskSnapshot}>;
+  };
+  media: {
+    /** Native picker registers paths. No source files are copied. */
+    pick(options?: { kind?: MediaKind }): Promise<{items: MediaReference[]}>;
+    list(): Promise<{items: MediaReference[]}>;
+    get(id: string): Promise<MediaReference>;
+    url(id: string): Promise<{url: string}>;
+    relink(id: string): Promise<{items: MediaReference[]}>;
+    relinkDirectory(): Promise<{linked: MediaReference[]; missing: string[]}>;
+    registerPluginFile(path: string): Promise<MediaReference>;
+    /** Registers an existing workspace-relative file without copying its bytes. */
+    registerWorkspaceFile(path: string): Promise<MediaReference>;
+    readText(id: string): Promise<string>;
+    /** Stages a small image in plugin-private files for model/image reference input. */
+    prepareImage(id: string): Promise<{path: string}>;
+    copyToWorkspace(id: string, to: string): Promise<{bytes: number}>;
+    /** Removes the reference only; source files remain untouched. */
+    remove(id: string): Promise<unknown>;
+  };
   tasks: import("./tasks").TaskApi;
   pluginId: string;
   request: (method: string, payload?: unknown) => Promise<unknown>;
   /** Listens for host events (e.g. `agent.progress`); returns an unsubscribe function. */
-  on: (event: "agent.progress", listener: (payload: AgentProgressEvent) => void) => () => void;
+  on: {
+    (event: "agent.progress", listener: (payload: AgentProgressEvent) => void): () => void;
+    (event: "host.ready", listener: () => void): () => void;
+  };
   host: {
     getContext: () => Promise<HostContext>;
     /** Marks the plugin as holding unsaved changes; Daily asks before closing the workspace. */
@@ -419,7 +459,10 @@ export type DailyHostError = Error & { code?: string };
 
 export type PluginTheme = "light" | "dark";
 
-/** What a view gets when it mounts. `theme` and `visible` hold the current values. */
+/** An object inside this plugin that Daily was asked to open. */
+export type PluginViewTarget = { kind: string; id: string };
+
+/** What a view gets when it mounts. `theme`, `visible` and `target` hold the current values. */
 export type PluginViewContext = {
   viewId: string;
   /** The shadow root the view lives in; its styles reach neither Daily nor other plugins. */
@@ -433,6 +476,10 @@ export type PluginViewContext = {
   addStyles(css: string): void;
   onThemeChange(listener: (theme: PluginTheme) => void): () => void;
   onVisibilityChange(listener: (visible: boolean) => void): () => void;
+  /** Present when opened from a task result on hosts that support object navigation. */
+  target?: PluginViewTarget;
+  onTargetChange?(listener: (target: PluginViewTarget | undefined) => void): () => void;
+  openConversation?(target: PluginViewTarget, message?: string): Promise<void>;
 };
 
 export type PluginView = {
@@ -534,3 +581,4 @@ export { localizeHostText, type HostTextLocale } from "./hostText";
 // Shared visual foundation for Shadow DOM plugin views.
 export { pluginDesignStyles } from "./design";
 export { focusPluginPanel } from "./focus";
+export * from "./workers";

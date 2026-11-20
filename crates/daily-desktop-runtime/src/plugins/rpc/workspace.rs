@@ -1,11 +1,9 @@
-use crate::fs_utils::atomic_write;
 use crate::fs_utils::sandbox::{
     is_app_private_relative_path, plugin_payload_path, read_limited_text, resolve_plugin_file_path,
     resolve_workspace_file_path,
 };
-use crate::limits::{
-    FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES, MAX_DIRECTORY_ENTRIES, MAX_PLUGIN_FILE_COPY_BYTES,
-};
+use crate::fs_utils::{atomic_write, copy_file_atomically};
+use crate::limits::{FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES, MAX_DIRECTORY_ENTRIES};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -55,6 +53,7 @@ pub(crate) fn plugin_workspace_list(project_root: &Path, payload: Value) -> Resu
             "name": file_name.to_string_lossy(),
             "isDirectory": metadata.is_dir(),
             "size": if metadata.is_file() { metadata.len() } else { 0 },
+            "modifiedAt": metadata.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64),
         }));
         if entries.len() > MAX_DIRECTORY_ENTRIES {
             return Err(format!(
@@ -143,27 +142,9 @@ pub(crate) fn plugin_workspace_copy_from_plugin_files(
     let target = resolve_workspace_file_path(project_root, field("to")?)?;
     let metadata = fs::metadata(&source)
         .map_err(|error| format!("Failed to read plugin file {}: {error}", source.display()))?;
-    if !metadata.is_file() || metadata.len() > MAX_PLUGIN_FILE_COPY_BYTES {
-        return Err(format!(
-            "Plugin file {} is not a file or exceeds {MAX_PLUGIN_FILE_COPY_BYTES} bytes.",
-            source.display()
-        ));
+    if !metadata.is_file() {
+        return Err("Plugin copy source must be a regular file.".into());
     }
-    let bytes = fs::read(&source)
-        .map_err(|error| format!("Failed to read plugin file {}: {error}", source.display()))?;
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "Failed to create workspace directory {}: {error}",
-                parent.display()
-            )
-        })?;
-    }
-    atomic_write(&target, bytes).map_err(|error| {
-        format!(
-            "Failed to write workspace file {}: {error}",
-            target.display()
-        )
-    })?;
+    copy_file_atomically(&source, &target)?;
     Ok(json!({ "ok": true }))
 }

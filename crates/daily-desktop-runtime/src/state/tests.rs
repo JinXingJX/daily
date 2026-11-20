@@ -93,6 +93,7 @@ fn antigravity_agent_binding_survives_create_update_and_restart() {
 fn find_agent_to_run_continues_previous_turn_agent() {
     let mut state = seeded_test_state();
     Arc::make_mut(&mut state.sessions[0]).turns.push(AgentTurn {
+        worker_event: None,
         id: 1,
         prompt: "First question".into(),
         response: "Answer".into(),
@@ -199,6 +200,7 @@ fn loaded_session_repairs_stale_counters_and_rejects_duplicate_turns() {
     assert_eq!(state.sessions[0].next_memory_id, 2);
 
     let turn = AgentTurn {
+        worker_event: None,
         id: 1,
         prompt: "hello".into(),
         response: String::new(),

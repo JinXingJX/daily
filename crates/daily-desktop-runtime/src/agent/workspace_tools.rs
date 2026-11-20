@@ -299,6 +299,8 @@ mod tests {
     async fn call(tool: &AgentTool, input: Value) -> String {
         match tool
             .execute(AgentToolCall {
+                invocation: None,
+                delegated_scope: None,
                 tool_id: tool.id.clone(),
                 rationale: String::new(),
                 input,

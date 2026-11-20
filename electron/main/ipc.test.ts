@@ -45,4 +45,13 @@ describe("desktop IPC command routing", () => {
     });
     expect(host.invokeCommand).toHaveBeenCalledTimes(1);
   });
+  it("does not expose picker registration or canonical source paths through public command IPC", async () => {
+    const invokeCommand = vi.fn();
+    registerDesktopIpc({workspaceFor: vi.fn(), workspaceInfo: vi.fn(), invokeCommand, chooseWorkspace: vi.fn(),retryBackend: vi.fn(),closeWorkspace: vi.fn(),setDirty: vi.fn(),pluginModuleUrl: vi.fn()});
+    for (const command of ["plugin_media_register", "plugin_media_source"]) {
+      expect(await handlers.get("daily:invoke")!({} as IpcMainInvokeEvent,{command,args:{input:{path:"/etc/passwd"}}})).toMatchObject({ok:false,error:{code:"command_not_allowed"}});
+    }
+    expect(invokeCommand).not.toHaveBeenCalled();
+  });
+
 });

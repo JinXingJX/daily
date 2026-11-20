@@ -84,7 +84,7 @@ The SDK CI job tests default features on Linux, macOS and Windows. `npm run pack
 ### Chat turns
 
 - `run_session_turn` queues the turn and returns immediately; the turn runs on a background task and streams `turn_delta` events. Up to `MAX_CONCURRENT_TURNS` (4) sessions per workspace run at once; each session runs one turn at a time.
-- Routing: an explicit `@Agent Name` mention in the prompt, then the agent of the most recent turn, the session's last or bound agent, then the first agent.
+- Main chat runs the workspace router. It discovers enabled plugin roles and configured specialists through the worker directory. Direct worker conversations use a plugin-scoped agent session.
 - Before and after hooks run other agents serially or in parallel; their output is attached to the turn.
 - Durable events persist the session atomically; stream chunks only update memory and the UI. On restart, turns that were running are marked failed and can continue from their checkpoint.
 - Stopping a turn aborts its task at the next await point and records it as stopped; it can continue later.
@@ -102,6 +102,16 @@ Plugins are installed per workspace (`.daily/plugins.json`). Built-in plugins re
 - **Development plugins** must be installed from an absolute path, and their dev server URL must be `localhost`, `127.0.0.1`, or `[::1]`, so a cloned repository cannot point the app at code it ships or hosts remotely.
 
 See [plugin-development.md](plugin-development.md) for the manifest and SDK.
+
+### Plugin tools and object conversations
+
+The workspace uses one main agent for new conversations. It discovers domain guidance in the Prompt template library and calls the enabled plugins' tool definitions directly. A plugin owns its files, validation and writes. The host associates each conversation with an optional plugin object, so a follow-up can act on the saved entry, selected chapter or scene.
+
+The main agent can define a scoped child through the existing Agent Core delegation API. It supplies the child's instructions, tool IDs and exact object references. The child inherits the run budget and can use only its bound tools. Delegated writes need a grant from the user for the tool and target in that turn. Tool arguments, authorization and results are checked in the host.
+
+The task queue delivers ordinary tool results back to the original core checkpoint and call ID. A long workflow returns a task ID and keeps its status in the originating conversation. Completed domain results may point to a plugin view and object. The renderer follows that reference inside the existing retained view.
+
+Journal, Writer, Short Drama Studio and Trading Timeline register native tools and templates on activation. Legacy worker threads and queued tasks still use the compatibility API. Plugin-specific schedules and long production workflows use the same durable task storage.
 
 ## Settings and providers
 

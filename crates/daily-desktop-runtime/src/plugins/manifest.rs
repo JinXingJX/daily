@@ -76,6 +76,9 @@ pub(crate) fn read_dev_manifest(
         )
     })?;
     let plugin_id = canonical_plugin_id(&file.identifier);
+    if plugin_id == crate::workers::CUSTOM {
+        return Err("Reserved plugin identifier.".into());
+    }
     if !is_valid_contribution_id(&plugin_id) {
         return Err(
             "Local plugin identifier must be 1-128 ASCII letters, numbers, dots, underscores, or hyphens."
@@ -103,6 +106,7 @@ pub(crate) fn read_dev_manifest(
             ));
         }
     }
+    crate::capabilities::validate_manifest(&file.contributes)?;
 
     Ok(PluginManifestView {
         identifier: plugin_id,

@@ -187,10 +187,10 @@ export function Composer({
               <SelectValue placeholder={t("Choose agent")} />
             </SelectTrigger>
             <SelectContent align="end">
-              <SelectItem value="__none__">{t("No agent bound")}</SelectItem>
+
               {agents.map((agent) => (
                 <SelectItem key={agent.id} value={String(agent.id)}>
-                  {agent.name}
+                  {agent.id === 1 ? `Router · ${agent.name}` : `@${agent.name}`}
                 </SelectItem>
               ))}
             </SelectContent>

@@ -30,4 +30,13 @@ describe("plugin host API", () => {
     expect(setDirty).toHaveBeenCalledWith(true);
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("only opts in to image resubmission when explicitly requested", async () => {
+    const request = vi.fn();
+    const host = createPluginHost("local.test", { request, on: () => () => undefined, setDirty: () => undefined });
+    await host.tasks.retry("task-1");
+    expect(request).toHaveBeenLastCalledWith("tasks.retry", { taskId: "task-1" });
+    await host.tasks.retry("task-1", { retryImageRequests: true });
+    expect(request).toHaveBeenLastCalledWith("tasks.retry", { taskId: "task-1", retryImageRequests: true });
+  });
 });

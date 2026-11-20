@@ -1,20 +1,28 @@
-import { dailyHost } from "./index";
+import { dailyHost, type DailyPluginApi, type PluginViewTarget } from "./index";
 
 export type TaskStatus = "queued" | "running" | "cancelling" | "waiting_input" | "completed" | "failed" | "cancelled" | "interrupted";
+/** A visible result in a view declared by the task's own plugin. */
+export type TaskArtifact = { viewId: string; target: PluginViewTarget; title: string };
 export type TaskSnapshot = {
-  id: string; title: string; pluginId: string; kind: string; scope: string; requestKey: string;
+  artifact?: TaskArtifact;
+  capabilityTool?: string;
+  workerSessionId?: string; workerRole?: string; id: string; title: string; pluginId: string; kind: string; scope: string; requestKey: string;
   exclusiveKey: string | null; status: TaskStatus; attempt: number; cursor: number;
   progress: unknown; result: unknown; error: string | null; createdAt: number; updatedAt: number;
 };
-export type TaskSubmitInput = { kind: string; title?: string; scope?: string; requestKey: string; exclusiveKey?: string; input: unknown };
+export type TaskSubmitInput = { worker?: {role: string; scope: string; sessionId?: string; message: string}; kind: string; title?: string; scope?: string; requestKey: string; exclusiveKey?: string; input: unknown };
 export type TaskClaim = { task: TaskSnapshot; input: unknown; checkpoint: unknown; resume: unknown; leaseToken: string };
+export type TaskRetryOptions = {
+  /** Explicitly resend failed/interrupted image requests. Their previous outcome may be unknown; another charge is possible. Completed and running operations are retained. */
+  retryImageRequests?: boolean;
+};
 export type TaskApi = {
   submit(input: TaskSubmitInput): Promise<TaskSnapshot>;
   get(taskId: string): Promise<TaskSnapshot>;
   list(filter?: { scope?: string; kind?: string }): Promise<{ tasks: TaskSnapshot[]; cursor: number }>;
   events(after: number): Promise<{ events: { seq: number; task: TaskSnapshot }[]; cursor: number; reset?: boolean }>;
   cancel(taskId: string): Promise<TaskSnapshot>;
-  retry(taskId: string): Promise<TaskSnapshot>;
+  retry(taskId: string, options?: TaskRetryOptions): Promise<TaskSnapshot>;
   resume(taskId: string, input: unknown): Promise<TaskSnapshot>;
   claim(kinds: string[]): Promise<TaskClaim | null>;
   heartbeat(input: { taskId: string; leaseToken: string }): Promise<TaskSnapshot>;
@@ -89,10 +97,9 @@ export type TaskOutcome = { status: "completed" | "waiting_input"; result: unkno
 export type TaskHandler = (context: TaskContext) => Promise<TaskOutcome>;
 
 /** Claims and runs this plugin's queued tasks one at a time; start it from `activate`. */
-export function runTaskHandlers(handlers: Record<string, TaskHandler>, onError?: (error: unknown) => void): () => void {
+export function runTaskHandlers(handlers: Record<string, TaskHandler>, onError?: (error: unknown) => void, host: DailyPluginApi = dailyHost()): () => void {
   let stopped = false;
   let active: AbortController | null = null;
-  const host = dailyHost();
   void (async () => {
     while (!stopped) {
       try {

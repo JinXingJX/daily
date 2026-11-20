@@ -168,3 +168,46 @@ pub(crate) async fn plugin_host_rpc(
     }
     dispatch_plugin_host_rpc(app.store.clone(), input, Some(app.emit_event.clone())).await
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PluginMediaInput {
+    pub plugin_id: String,
+    pub path: Option<String>,
+    pub id: Option<String>,
+}
+
+pub(crate) fn plugin_media_register(
+    input: PluginMediaInput,
+    state: &AgentStore,
+) -> Result<Value, String> {
+    let id = crate::plugins::canonical_plugin_id(&input.plugin_id);
+    crate::plugins::rpc::media::ensure_enabled(state, &id)?;
+    let _guard = state
+        .plugin_storage_lock
+        .lock()
+        .map_err(|_| "Plugin storage is unavailable.")?;
+    crate::plugins::rpc::media::register(
+        &state.project_root,
+        &id,
+        input.path.as_deref().ok_or("Media path is required.")?,
+        false,
+        input.id.as_deref(),
+    )
+}
+pub(crate) fn plugin_media_source(
+    input: PluginMediaInput,
+    state: &AgentStore,
+) -> Result<Value, String> {
+    let id = crate::plugins::canonical_plugin_id(&input.plugin_id);
+    crate::plugins::rpc::media::ensure_enabled(state, &id)?;
+    let _guard = state
+        .plugin_storage_lock
+        .lock()
+        .map_err(|_| "Plugin storage is unavailable.")?;
+    crate::plugins::rpc::media::source_for_id(
+        &state.project_root,
+        &id,
+        input.id.as_deref().ok_or("Media id is required.")?,
+    )
+}

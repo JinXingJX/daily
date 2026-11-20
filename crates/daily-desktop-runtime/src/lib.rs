@@ -10,17 +10,20 @@
 
 mod agent;
 mod agent_checkpoints;
+mod capabilities;
 mod error;
 mod fs_utils;
 mod limits;
 mod model;
 mod net;
 mod plugins;
+mod prompts;
 mod runtime;
 mod settings;
 mod state;
 mod tasks;
 mod util;
+pub(crate) mod workers;
 
 #[cfg(all(test, feature = "ts"))]
 mod protocol_exports;

@@ -7,8 +7,29 @@ pub(crate) async fn plugin_agent_task_start(
     payload: Value,
     progress: Option<PluginProgressSink>,
 ) -> Result<Value, String> {
-    let input = serde_json::from_value::<PluginAgentTaskStartInput>(payload)
+    let selected_agent = payload["sessionAgentId"].as_str().map(str::to_owned);
+    let mut input = serde_json::from_value::<PluginAgentTaskStartInput>(payload)
         .map_err(|error| format!("Failed to parse agent.task.start payload: {error}"))?;
+    if let Some(id) = selected_agent.as_deref() {
+        let session = input
+            .session_id
+            .as_deref()
+            .ok_or("Session agent requires sessionId.")?;
+        let spec = with_sessions(state, plugin_id, |store, _| {
+            store
+                .load(session)?
+                .agent_tools
+                .into_iter()
+                .find(|a| a.id == id)
+                .ok_or_else(|| "Unknown session agent.".to_string())
+        })?;
+        input.system_prompt = spec.instructions;
+        input.tools.retain(|tool| spec.tools.contains(&tool.id));
+        input.max_iterations = spec.max_iterations;
+        input.sub_agents = Default::default();
+        input.definitions.clear();
+        input.allow_handoff = false;
+    }
     validate_plugin_agent_task_input(&input)?;
 
     let (http, model) = plugin_task_model(state, &input)?;
@@ -35,7 +56,11 @@ pub(crate) async fn plugin_agent_task_start(
         failed_resume: None,
         last_error: None,
         session: link,
-        defined_agents,
+        defined_agents: if selected_agent.is_some() {
+            Vec::new()
+        } else {
+            defined_agents
+        },
         sub_agent: None,
         created_at: unix_timestamp(),
     };
@@ -447,6 +472,17 @@ pub(crate) fn build_plugin_agent_task(
         .runtime_run_id
         .clone()
         .unwrap_or_else(|| run.run_id.clone());
+    let mut tools: Vec<_> = input
+        .tools
+        .clone()
+        .into_iter()
+        .map(agent_tool_from_dynamic)
+        .collect();
+    if run.plugin_id == crate::workers::CUSTOM {
+        tools.extend(crate::agent::workspace_tools::workspace_tools(
+            &state.project_root,
+        ));
+    }
     Ok(AgentTask {
         checkpoint_ref: run.runtime_run_id.clone(),
         execution: Some(execution),
@@ -486,12 +522,7 @@ pub(crate) fn build_plugin_agent_task(
             .collect(),
         conversation,
         prior_tool_observations: observations,
-        tools: input
-            .tools
-            .clone()
-            .into_iter()
-            .map(agent_tool_from_dynamic)
-            .collect(),
+        tools,
         max_iterations: effective_max_iterations(input).0,
         start_ply,
         observation_budget: Some(ObservationBudget {
@@ -506,6 +537,7 @@ pub(crate) fn build_plugin_agent_task(
         continue_on_tool_error: input.continue_on_tool_error,
         sub_agents: SubAgentConfig {
             allow_create: input.sub_agents.allow_create,
+            isolate_context: false,
             agents: run_agents(run),
         },
         allow_handoff: input.allow_handoff,

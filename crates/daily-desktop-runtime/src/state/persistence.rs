@@ -681,9 +681,9 @@ impl AppState {
     }
 
     pub(crate) fn ensure_seeded_defaults(&mut self) {
-        if self.agent_apps.is_empty() {
+        if !self.agent_apps.iter().any(|agent| agent.id == 1) {
             self.agent_apps.push(AgentAppConfig {
-                id: self.next_agent_app_id.max(1),
+                id: 1,
                 name: "Default Agent".into(),
                 system_prompt: self.agent_config.system_prompt.clone(),
                 provider_kind: self.model_config.provider_kind,
@@ -701,7 +701,7 @@ impl AppState {
                 on_start_hook: AgentHookConfig::default(),
                 on_finish_hook: AgentHookConfig::default(),
             });
-            self.next_agent_app_id = self.agent_apps[0].id + 1;
+            self.next_agent_app_id = self.next_agent_app_id.max(2);
         }
 
         if self.nodes.is_empty() || self.sessions.is_empty() {

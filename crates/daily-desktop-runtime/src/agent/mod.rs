@@ -29,6 +29,10 @@ pub use types::{
 };
 
 pub struct AgentStore {
+    pub(crate) capability_handlers: Mutex<std::collections::BTreeMap<String, (String, Vec<String>)>>,
+    pub(crate) worker_catalog:
+        Mutex<std::collections::BTreeMap<String, Vec<crate::workers::WorkerRole>>>,
+    pub(crate) router_started: std::sync::atomic::AtomicBool,
     pub(crate) agent_checkpoints: std::sync::Arc<crate::agent_checkpoints::SqliteCheckpointStore>,
     pub(crate) tasks: crate::tasks::TaskStore,
     pub state: Mutex<AppState>,

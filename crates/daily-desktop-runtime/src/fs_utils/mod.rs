@@ -7,6 +7,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Copies on disk with bounded memory. The destination is replaced only after a successful copy.
+pub(crate) fn copy_file_atomically(source: &Path, target: &Path) -> Result<u64, String> {
+    let parent = target.parent().ok_or("Copy destination has no parent.")?;
+    fs::create_dir_all(parent).map_err(|e| format!("Cannot create copy destination: {e}"))?;
+    let temporary = parent.join(format!(
+        ".daily-copy-{}-{}.tmp",
+        std::process::id(),
+        NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut input =
+            fs::File::open(source).map_err(|e| format!("Cannot open copy source: {e}"))?;
+        if !input.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("Copy source must be a regular file.".into());
+        }
+        let mut output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)
+            .map_err(|e| e.to_string())?;
+        let bytes = std::io::copy(&mut input, &mut output)
+            .map_err(|e| format!("Cannot copy media: {e}"))?;
+        output.sync_all().map_err(|e| e.to_string())?;
+        drop(output);
+        fs::rename(&temporary, target).map_err(|e| format!("Cannot finish copy: {e}"))?;
+        if let Ok(directory) = fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
+        Ok(bytes)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
 pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), String> {
     write_atomically(path, contents.as_ref(), false)
 }
@@ -147,6 +183,35 @@ mod tests {
         restrict_to_owner(&root);
         assert_eq!(mode(&root), 0o700);
         restrict_to_owner(&root.join("missing"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn streaming_copy_handles_large_files_and_preserves_destination_on_failure() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let root = std::env::temp_dir().join(format!(
+            "daily-stream-copy-{}-{}",
+            std::process::id(),
+            NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("large.mp4");
+        let mut file = fs::File::create(&source).unwrap();
+        let size = 65 * 1024 * 1024 + 7;
+        file.set_len(size).unwrap();
+        file.seek(SeekFrom::End(-3)).unwrap();
+        file.write_all(b"end").unwrap();
+        drop(file);
+        let target = root.join("export/large.mp4");
+        assert_eq!(copy_file_atomically(&source, &target).unwrap(), size);
+        let mut copy = fs::File::open(&target).unwrap();
+        copy.seek(SeekFrom::End(-3)).unwrap();
+        let mut bytes = [0; 3];
+        copy.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"end");
+        assert!(copy_file_atomically(&root.join("missing"), &target).is_err());
+        assert_eq!(fs::metadata(&target).unwrap().len(), size);
+        assert_eq!(fs::read_dir(root.join("export")).unwrap().count(), 1);
         let _ = fs::remove_dir_all(root);
     }
 

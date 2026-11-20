@@ -1,4 +1,5 @@
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, X } from "lucide-react";
+import type { PluginViewTarget, TaskArtifact } from "@daily/plugin-sdk";
 import {
   startTransition,
   useCallback,
@@ -31,7 +32,7 @@ import {
   type DesktopCommand,
   type WorkspaceInfo,
 } from "@/platform/desktop";
-import { coreRoute, routeIsCore, useAppStore, type AppRoute } from "./useAppStore";
+import { coreRoute, pluginViewRoute, routeIsCore, useAppStore, type AppRoute } from "./useAppStore";
 import type { AppEventEnvelope, AppSnapshot, ComposerImage, ContextRootOption, ProviderKind } from "./types";
 import { ChatRoute } from "@/app/routes/ChatRoute";
 import { SettingsRoute } from "@/app/routes/SettingsRoute";
@@ -49,6 +50,8 @@ import { displaySessionTitle } from "@/features/workspace/sessionTitle";
 import { PluginViews } from "@/features/plugins/PluginViews";
 import { forwardPluginEvents, pluginRuntime } from "@/features/plugins/runtime";
 import { t } from "@/i18n";
+
+import { WorkerChat, PluginConversations, useWorkerDirectory, workerStatus } from "./features/workers/WorkerChat";
 
 function App() {
   const workspace = useAppStore((state) => state.workspace);
@@ -77,6 +80,9 @@ function App() {
     message: "Starting local agent runtime…",
     canRetry: false,
   });
+  const workers = useWorkerDirectory(backendStatus.state === "ready");
+  const threads = workers.value?.threads ?? [];
+  const directory = workers.value?.directory ?? {};
   const [draft, setDraft] = useState("");
   const [composerImages, setComposerImages] = useState<ComposerImage[]>([]);
   const [busyCommands, setBusyCommands] = useState<Set<string>>(() => new Set());
@@ -157,6 +163,7 @@ function App() {
       .then(([snapshot, currentWorkspace]) => {
         startTransition(() => setSnapshot(snapshot));
         setWorkspaceInfo(currentWorkspace);
+        pluginRuntime.reconnect();
         setError(null);
       })
       .catch(() => undefined);
@@ -397,8 +404,29 @@ function App() {
           ({ plugin, view }) => plugin.identifier === activeRoute.pluginId && view.id === activeRoute.viewId,
         ) ?? null
       : null;
+  const workerWorkbench = activeRoute.kind === "worker" ? pluginMainViews.find(item => item.plugin.identifier === activeRoute.owner) : undefined;
+  const canOpenArtifact = (owner: string, artifact: TaskArtifact) =>
+    pluginMainViews.some(({ plugin, view }) => plugin.identifier === owner && view.id === artifact.viewId);
+  const openArtifact = (owner: string, artifact: TaskArtifact) => {
+    if (canOpenArtifact(owner, artifact)) {
+      // Opening a result should focus it again even if this view is already open.
+      setActiveRoute(pluginViewRoute(owner, artifact.viewId, { ...artifact.target }, workspace.activeSessionId ?? undefined));
+    }
+  };
+  async function openPluginConversation(pluginId: string, target: PluginViewTarget, message?: string) {
+    const object = { pluginId, ...target };
+    const sourceSessionId = activeRoute.kind === "pluginView" && activeRoute.pluginId === pluginId
+      ? activeRoute.sourceSessionId : undefined;
+    const existing = await invoke<number | null>("capability_conversation", { input: { object, sourceSessionId } });
+    const sessionId = existing ?? await handleCreateSession(currentParentId);
+    if (sessionId == null) return;
+    await invoke("capability_focus", { input: { sessionId, object } });
+    if (existing != null) await handleOpenSession(existing);
+    if (message?.trim()) await runSnapshotCommand("run_session_turn", { input: { sessionId, text: message, object } });
+  }
   const activeCorePage = activeRoute.kind === "core" ? activeRoute.page : null;
   const chatOpen = activeCorePage === "chat";
+  const delegatedThreads = chatOpen ? threads.filter(thread => thread.parent === workspace.activeSessionId) : [];
   // The sidebar is one global state: expanded on every page, or collapsed to the rail.
   const panelVisible = !sidebarCollapsed;
   const activeSessionNode =
@@ -420,6 +448,11 @@ function App() {
   const navigation = {
     activeRoute,
     pluginViews: pluginMainViews,
+    workerThreads: threads,
+    workerOwners: [...new Set([
+      ...Object.keys(directory).filter(owner => directory[owner].length),
+      ...threads.map(thread => thread.owner),
+    ])],
     onRouteChange: navigateToRoute,
     onManagePlugins: () => {
       if (navigateToRoute(coreRoute("settings"))) setSettingsEntry("plugins");
@@ -437,7 +470,7 @@ function App() {
         leadWidth={leadWidth}
         panelVisible={panelVisible}
         activeLabel={
-          activePluginView?.view.title ??
+          (activeRoute.kind === "worker" ? threads.find(s => s.id === activeRoute.id)?.title ?? t("Worker conversation") : activePluginView?.view.title) ??
           (chatOpen ? displaySessionTitle(activeSessionNode?.name) : t("Settings"))
         }
         runTurn={showRunTurn}
@@ -503,14 +536,40 @@ function App() {
         )}
 
         <main className="app-main flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {delegatedThreads.length > 0 && <nav className="worker-delegates" aria-label={t("Delegated workers")}>
+            {delegatedThreads.map(thread => {
+              const artifact = thread.latest?.artifact;
+              return <div key={thread.id} className="worker-delegate">
+                <button onClick={() => navigateToRoute({ kind: "worker", owner: thread.owner, id: thread.id })}>
+                  <span>{thread.title}</span>
+                  {thread.latest && <small>{workerStatus(thread.latest.status)}{thread.latest.step ? ` · ${thread.latest.step}` : ""}</small>}
+                </button>
+                {artifact && canOpenArtifact(thread.owner, artifact) && (
+                  <button aria-label={t("Open result: {title}", { title: artifact.title })} onClick={() => openArtifact(thread.owner, artifact)}>
+                    <ArrowUpRight size={14} aria-hidden="true" />
+                    <span>{artifact.title}</span>
+                  </button>
+                )}
+              </div>;
+            })}
+          </nav>}
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <PluginViews
               views={pluginMainViews}
-              active={activePluginView ? { pluginId: activePluginView.plugin.identifier, viewId: activePluginView.view.id } : null}
+              active={activeRoute.kind === "pluginView" && activePluginView ? activeRoute : null}
               theme={theme}
+              onOpenConversation={openPluginConversation}
             />
-            {activeCorePage === "chat" ? (
+            {activePluginView && directory[activePluginView.plugin.identifier]?.length > 0 && <PluginConversations key={activePluginView.plugin.identifier}
+              owner={activePluginView.plugin.identifier} threads={threads.filter(s => s.owner === activePluginView.plugin.identifier)} roles={directory[activePluginView.plugin.identifier]}
+              onParent={id => runUiAction(handleOpenSession(id))}
+              onOpenArtifact={artifact => openArtifact(activePluginView.plugin.identifier, artifact)} />}
+            {activeRoute.kind === "worker" ? <WorkerChat key={activeRoute.owner + activeRoute.id} id={activeRoute.id} owner={activeRoute.owner}
+              roles={directory[activeRoute.owner] ?? []}
+              onOpenArtifact={workerWorkbench && (artifact => openArtifact(activeRoute.owner, artifact))}
+              onWorkbench={workerWorkbench && (() => navigateToRoute(pluginViewRoute(workerWorkbench.plugin.identifier, workerWorkbench.view.id)))} onOpen={id => navigateToRoute({...activeRoute,id})} onParent={id => runUiAction(handleOpenSession(id))} /> : activeCorePage === "chat" ? (
               <ChatRoute
+                onOpenArtifact={openArtifact}
                 draft={draft}
                 composerImages={composerImages}
                 busyCommand={busyCommand}
@@ -604,7 +663,7 @@ function App() {
       </div>
       <CommandPalette
         open={commandPaletteOpen}
-        items={commandItems}
+        items={[...commandItems,...threads.map(s => ({id:"worker-"+s.id,group:"task" as const,label:s.title,detail:s.owner,icon:null,action:()=>navigateToRoute({kind:"worker",owner:s.owner,id:s.id})}))]}
         onClose={() => setCommandPaletteOpen(false)}
       />
     </div>

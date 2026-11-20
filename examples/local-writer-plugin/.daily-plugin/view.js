@@ -1,6 +1,16 @@
 let sdk;
 export default {
-  activate(host) { sdk = host; },
+  async activate(host) {
+    sdk = host;
+    await host.workers.register([{ id: "plot", name: "Plot writer", description: "Develop branching plot directions", targets: [{ id: "canvas", title: "Branch Canvas" }] }]);
+    return host.workers.handle(async (context, message) => {
+      const reply = await context.call("reply", "agent.task.start", {
+        sessionId: message.sessionId, streamId: context.task.id, systemPrompt: "Help the author develop branching plots.",
+        userPrompt: message.message,
+      });
+      return { status: "completed", result: reply.text };
+    });
+  },
   views: {
     "writer-lab.canvas": { mount(root) {
   let draft = "";
@@ -71,8 +81,7 @@ export default {
   async function boot() {
     try {
       draft = (await sdk.storage.get("draft")) || "";
-      const context = await sdk.host.getContext();
-      output = `Connected to ${context.plugin.name}. Available agents: ${(await sdk.agent.list()).length}`;
+      output = "Open Plot writer from the sidebar to continue a conversation.";
     } catch (error) {
       output = error.message;
     }
@@ -121,11 +130,8 @@ export default {
     output = "Running agent...";
     render();
     try {
-      const result = await sdk.agent.run({
-        prompt: "Turn the current writing idea into three branching plot directions.",
-        context: draft
-      });
-      output = `${result.agentName}\n\n${result.text}`;
+      const result = await sdk.workers.send({role:"plot", scope:"canvas", message:draft, requestKey:crypto.randomUUID()});
+      output = "Conversation started · " + result.task.title;
     } catch (error) {
       output = error.message;
     }

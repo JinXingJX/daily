@@ -1,3 +1,4 @@
+import { CDP, until } from "./fixtures/electron-cdp.mjs";
 // Run the local Postman task-runtime simulation first (see docs/task-runtime.md).
 // Exercises the built Electron app and real Writer handlers against a delayed model.
 import { spawn } from 'node:child_process';
@@ -24,14 +25,6 @@ await writeFile(root+'/plugin.json',JSON.stringify({identifier:'daily.writer',na
 const electron=require('electron');
 const child=spawn(electron,[repo,'--remote-debugging-port='+debugPort,'--user-data-dir='+root+'/profile'],{cwd:repo,env:{...process.env,DAILY_WORKSPACE:root+'/workspace',ELECTRON_RENDERER_URL:'',ELECTRON_RUN_AS_NODE:''},stdio:['ignore','pipe','pipe']});
 let log='';child.stderr.on('data',data=>log+=data);child.stdout.on('data',data=>log+=data);
-const delay=ms=>new Promise(r=>setTimeout(r,ms));
-async function until(fn,timeout=30000){const end=Date.now()+timeout;let error;while(Date.now()<end){try{const v=await fn();if(v)return v;}catch(e){error=e;}await delay(150);}throw error??new Error('timeout');}
-class CDP {
-  constructor(ws){this.ws=ws;this.id=0;this.pending=new Map();ws.addEventListener('close',()=>{for(const p of this.pending.values())p.reject(new Error('CDP closed'));this.pending.clear();});ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.id){const p=this.pending.get(m.id);this.pending.delete(m.id);m.error?p?.reject(new Error(JSON.stringify(m.error))):p?.resolve(m.result);}});}
-  static async connect(url){const ws=new WebSocket(url);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});return new CDP(ws);}
-  call(method,params={}){if(this.ws.readyState!==1)return Promise.reject(new Error('CDP closed'));const id=++this.id;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('CDP timeout '+method));},20000);this.pending.set(id,{resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});this.ws.send(JSON.stringify({id,method,params}));});}
-  async eval(expression,contextId){const r=await this.call('Runtime.evaluate',{expression,contextId,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result?.value;}
-}
 let main;
 // This creates only an isolated workspace/profile; real providers are never called.
 try {

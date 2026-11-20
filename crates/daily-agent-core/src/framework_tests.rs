@@ -79,6 +79,7 @@ fn definition(id: &str, tools: &[&str]) -> AgentDefinition {
         description: id.into(),
         instructions: format!("Work as {id}"),
         tools: tools.iter().map(|id| (*id).into()).collect(),
+        object_scope: None,
         max_iterations: Some(8),
     })
 }

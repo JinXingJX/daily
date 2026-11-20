@@ -295,6 +295,9 @@ impl AppState {
     }
 
     pub fn delete_agent_app(&mut self, id: u64) -> Result<(), String> {
+        if id == 1 {
+            return Err("The workspace router cannot be deleted.".into());
+        }
         if self.agent_apps.len() <= 1 {
             return Err("At least one agent app must remain available.".into());
         }

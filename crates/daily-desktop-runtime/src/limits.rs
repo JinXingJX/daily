@@ -6,7 +6,6 @@ pub(crate) const FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES: usize = 16 * 1024 * 
 pub(crate) const NETWORK_FETCH_RESPONSE_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 /// Largest plugin file returned as base64; stays under the 32 MiB protocol frame.
 pub(crate) const MAX_PLUGIN_BINARY_READ_BYTES: u64 = 20 * 1024 * 1024;
-pub(crate) const MAX_PLUGIN_FILE_COPY_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_IMAGE_INPUT_BYTES: u64 = 15 * 1024 * 1024;
 pub(crate) const MAX_IMAGE_REFERENCES: usize = 16;
 pub(crate) const MAX_IMAGE_RESPONSE_BYTES: usize = 256 * 1024 * 1024;

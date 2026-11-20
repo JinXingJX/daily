@@ -82,7 +82,16 @@ pub struct AgentTool {
     /// Whether calls to this tool may run at the same time as other such calls of one model
     /// response. Set it only for tools without side effects.
     pub parallel_safe: bool,
+    delegation: ToolDelegation,
     handler: Arc<dyn ToolHandler>,
+}
+
+#[derive(Clone, Default)]
+enum ToolDelegation {
+    #[default]
+    Unrestricted,
+    ParentOnly,
+    ObjectScoped(Option<Vec<Value>>),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -171,6 +180,7 @@ impl AgentTool {
             input_schema,
             timeout: None,
             parallel_safe: false,
+            delegation: ToolDelegation::default(),
             handler: Arc::new(handler),
         }
     }
@@ -250,7 +260,48 @@ impl AgentTool {
         self
     }
 
-    pub async fn execute(&self, call: AgentToolCall) -> Result<AgentToolExecution, String> {
+    pub fn parent_only(mut self) -> Self {
+        self.delegation = ToolDelegation::ParentOnly;
+        self
+    }
+
+    pub fn with_delegated_object_scope(mut self) -> Self {
+        self.delegation = ToolDelegation::ObjectScoped(None);
+        self
+    }
+
+    pub(crate) fn can_delegate(&self) -> bool {
+        !matches!(self.delegation, ToolDelegation::ParentOnly)
+    }
+
+    pub(crate) fn for_delegate(&self, scope: &[Value]) -> Result<Self, String> {
+        let mut tool = self.clone();
+        tool.delegation = match &self.delegation {
+            ToolDelegation::Unrestricted => ToolDelegation::Unrestricted,
+            ToolDelegation::ParentOnly => return Err(format!("{} cannot be delegated.", self.id)),
+            ToolDelegation::ObjectScoped(parent)
+                if !scope.is_empty()
+                    && scope.len() <= 128
+                    && parent
+                        .as_ref()
+                        .is_none_or(|targets| scope.iter().all(|item| targets.contains(item))) =>
+            {
+                ToolDelegation::ObjectScoped(Some(scope.to_vec()))
+            }
+            ToolDelegation::ObjectScoped(_) => {
+                return Err(format!(
+                    "{} requires objectScope within the parent's scope.",
+                    self.id
+                ))
+            }
+        };
+        Ok(tool)
+    }
+
+    pub async fn execute(&self, mut call: AgentToolCall) -> Result<AgentToolExecution, String> {
+        if let ToolDelegation::ObjectScoped(Some(scope)) = &self.delegation {
+            call.delegated_scope = Some(scope.clone());
+        }
         match self.timeout {
             Some(limit) => tokio::time::timeout(limit, self.handler.call(call))
                 .await
@@ -271,6 +322,16 @@ pub struct AgentToolCall {
     pub tool_id: String,
     pub rationale: String,
     pub input: Value,
+    pub invocation: Option<ToolInvocation>,
+    pub delegated_scope: Option<Vec<Value>>,
+}
+
+#[derive(Clone)]
+pub struct ToolInvocation {
+    pub run_id: String,
+    pub call_id: String,
+    pub ply: usize,
+    pub index: usize,
 }
 
 pub enum AgentToolExecution {

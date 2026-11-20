@@ -46,7 +46,7 @@ pub use sub_agents::{
 pub use tools::{
     agent_tool_from_dynamic, AgentAsyncToolPending, AgentTool, AgentToolCall, AgentToolCallRecord,
     AgentToolExecution, AgentToolObservation, AgentToolResult, DynamicAgentToolDefinition,
-    DynamicAgentToolExecution, ToolCancel, ToolHandler, RUNTIME_TOOL_ID,
+    DynamicAgentToolExecution, ToolCancel, ToolHandler, ToolInvocation, RUNTIME_TOOL_ID,
 };
 
 pub(crate) const SDK_LOOP_PROMPT: &str = r#"You are running inside the Daily agent runtime.

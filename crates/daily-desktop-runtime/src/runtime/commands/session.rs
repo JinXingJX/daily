@@ -120,6 +120,8 @@ pub(crate) fn retry_session_turn(
             session_id: input.session_id,
             text: retry_text,
             images: retry_images,
+            object: None,
+            prompt_id: None,
         },
     )
 }

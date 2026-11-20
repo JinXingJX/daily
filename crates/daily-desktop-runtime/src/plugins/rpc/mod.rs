@@ -37,6 +37,7 @@ pub(crate) mod agent;
 pub(crate) mod agent_session;
 pub(crate) mod files;
 pub(crate) mod image;
+pub(crate) mod media;
 pub(crate) mod model;
 pub(crate) mod network;
 pub(crate) mod storage;
@@ -72,6 +73,10 @@ const fn spec(storage_lock: bool) -> RpcMethodSpec {
 /// `PLUGIN_RPC_METHODS` by `npm run gen:protocol`; `host.setDirty` is handled by the renderer
 /// and never reaches the sidecar.
 pub(crate) const PLUGIN_RPC_METHODS: &[(&str, RpcMethodSpec)] = &[
+    ("workers.register", spec(false)),
+    ("tools.ready", spec(false)),
+    ("workers.send", spec(false)),
+    ("workers.thread", spec(false)),
     ("tasks.submit", spec(false)),
     ("tasks.get", spec(false)),
     ("tasks.list", spec(false)),
@@ -85,6 +90,18 @@ pub(crate) const PLUGIN_RPC_METHODS: &[(&str, RpcMethodSpec)] = &[
     ("tasks.finish", spec(false)),
     ("tasks.call", spec(false)),
     ("host.getContext", spec(false)),
+    ("media.pick", spec(false)),
+    ("media.relink", spec(false)),
+    ("media.relinkDirectory", spec(false)),
+    ("media.url", spec(false)),
+    ("media.list", spec(false)),
+    ("media.get", spec(false)),
+    ("media.remove", spec(false)),
+    ("media.readText", spec(false)),
+    ("media.prepareImage", spec(false)),
+    ("media.copyToWorkspace", spec(false)),
+    ("media.registerPluginFile", spec(false)),
+    ("media.registerWorkspaceFile", spec(false)),
     ("storage.get", spec(true)),
     ("storage.set", spec(true)),
     ("storage.compareAndSwap", spec(true)),
@@ -223,11 +240,32 @@ pub(crate) async fn dispatch_plugin_host_rpc(
         }
         return Ok(response);
     }
+    if method == "tasks.submit" && !input.payload["worker"].is_null() {
+        return crate::workers::submit_plugin_task(state, &plugin_id, input.payload)
+            .map_err(CoreError::from);
+    }
     if method.starts_with("tasks.") {
-        return state
+        let mut result = state
             .tasks
             .rpc(&plugin_id, method, input.payload)
-            .map_err(CoreError::from);
+            .map_err(CoreError::from)?;
+        if matches!(method, "tasks.update" | "tasks.finish" | "tasks.claim")
+            && (result["kind"] == "daily.capability" || result["task"]["kind"] == "daily.capability")
+        {
+            if let Some(emit) = emit {
+                let _ = emit("capabilities://changed", json!({}));
+            }
+        }
+        if method == "tasks.claim" && result["task"]["kind"] == "daily.capability" {
+            if let Err(error) = crate::capabilities::verify_claim(state, &plugin_id, &result) {
+                state.tasks.rpc(&plugin_id, "tasks.finish", json!({
+                    "taskId":result["task"]["id"], "leaseToken":result["leaseToken"],
+                    "status":"failed", "error":error
+                })).map_err(CoreError::from)?;
+                result = Value::Null;
+            }
+        }
+        return Ok(result);
     }
 
     let root = state.project_root.as_path();
@@ -253,7 +291,32 @@ pub(crate) async fn dispatch_plugin_host_rpc(
         return result.map_err(CoreError::from);
     }
 
+    if method.starts_with("media.") {
+        let root = state.project_root.clone();
+        let method = method.to_owned();
+        let store = store.clone();
+        return tokio::task::spawn_blocking(move || {
+            let _guard =
+                if matches!(
+                    method.as_str(),
+                    "media.registerPluginFile" | "media.registerWorkspaceFile" | "media.remove"
+                ) {
+                    Some(store.plugin_storage_lock.lock().map_err(|_| {
+                        CoreError::Unavailable("Plugin storage is unavailable.".into())
+                    })?)
+                } else {
+                    None
+                };
+            media::dispatch(&root, &plugin_id, &method, payload).map_err(CoreError::from)
+        })
+        .await
+        .map_err(|e| CoreError::Unavailable(e.to_string()))?;
+    }
     let result = match method {
+        "tools.ready" => crate::capabilities::ready(state, &plugin_id, payload),
+        "workers.register" => crate::workers::register(state, &plugin_id, payload),
+        "workers.thread" => crate::workers::plugin_thread(state, &plugin_id, payload),
+        "workers.send" => crate::workers::plugin_send(state, &plugin_id, payload),
         "host.getContext" => plugin_host_context(state, &plugin_id),
         "plugin.files.readText" => plugin_file_read_text(root, &plugin_id, payload),
         "plugin.files.writeText" => plugin_file_write_text(root, &plugin_id, payload),

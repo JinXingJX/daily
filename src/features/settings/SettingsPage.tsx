@@ -23,8 +23,9 @@ import { ConfigFileSettings } from "./ConfigFileSettings";
 import { GeneralSettings } from "./GeneralSettings";
 import { PluginSettings } from "./PluginSettings";
 import { t } from "@/i18n";
+import { PromptLibrary } from "@/features/prompts/PromptLibrary";
 
-export type SettingsSection = "general" | "auth" | "agents" | "plugins" | "files";
+export type SettingsSection = "general" | "auth" | "agents" | "plugins" | "prompts" | "files";
 
 type SettingsPageProps = {
   workspace: WorkspaceView;
@@ -101,6 +102,7 @@ const SETTINGS_SECTIONS: Array<{
   { id: "auth", get label() { return t("Model providers"); }, detail: "OpenAI Anthropic Gemini Codex Antigravity api key auth login 登录", group: "workspace" },
   { id: "agents", get label() { return t("Agents"); }, detail: "agents model hooks context 模型 钩子 上下文", group: "build" },
   { id: "plugins", get label() { return t("Plugins"); }, detail: "plugins extensions 扩展", group: "build" },
+  { id: "prompts", get label() { return t("Prompt templates"); }, detail: "instructions templates 提示词 模板", group: "build" },
   { id: "files", get label() { return t("Settings files"); }, detail: "user project local config files 用户 项目 本地", group: "advanced" },
 ];
 
@@ -193,6 +195,7 @@ export function SettingsPage(props: SettingsPageProps) {
           />
         ) : (
           <div className="w-full max-w-[46rem]">
+            {activeSection === "prompts" && <PromptLibrary />}
             {activeSection === "general" ? (
               <GeneralSettings
                 workspace={props.workspace}

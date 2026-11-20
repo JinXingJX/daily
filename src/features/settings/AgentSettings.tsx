@@ -202,14 +202,14 @@ export function AgentSettings({
                     <h2 className="m-0 truncate text-[16px] font-semibold leading-6 text-[var(--text-strong)]">
                       {agentDraft.name || t("Untitled agent")}
                     </h2>
-                    <p className="settings-section-detail">{t("Save after editing. In a chat you can switch agents next to the input at any time.")}</p>
+                    <p className="settings-section-detail">{t(agentDraft.id === 1 ? "Routes workspace conversations and delegates to workers." : "Available to the router and in direct conversations.")}</p>
                   </div>
                   <Button
                     variant="secondary"
                     size="sm"
                     className="h-8 text-xs text-[var(--danger)]"
-                    disabled={agentApps.length <= 1}
-                    title={agentApps.length <= 1 ? t("At least one agent must remain") : undefined}
+                    disabled={agentDraft.id === 1}
+                    title={agentDraft.id === 1 ? t("The workspace router cannot be deleted.") : undefined}
                     onClick={onDeleteAgent}
                   >
                     <Trash2 className="size-3.5" />

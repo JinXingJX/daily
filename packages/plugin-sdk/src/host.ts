@@ -2,6 +2,9 @@
 // The Daily renderer calls it with a transport that forwards to the Rust host; plugin tests can
 // pass a fake transport. The typed view of the object is `DailyPluginApi` in `index.ts`.
 import type { DailyPluginApi } from "./index";
+import type { WorkerHandler, WorkerMessage } from "./workers";
+import { runTaskHandlers } from "./tasks";
+import type { TaskRetryOptions } from "./tasks";
 
 /** How the API object reaches its host. */
 export type PluginHostTransport = {
@@ -20,6 +23,27 @@ export function createPluginHost(pluginId: string, transport: PluginHostTranspor
 
   const api = {
     pluginId,
+    tools: { ready: (token: string, tools: string[]) => request("tools.ready", { token, tools }) },
+    workers: {
+      handle: (fn: WorkerHandler): (()=>void) => runTaskHandlers({"daily.worker.message":ctx=>fn(ctx,ctx.input as WorkerMessage)},console.error,api as DailyPluginApi),
+      register: (roles: unknown) => request("workers.register", roles),
+      thread: (role: string, scope: string) => request("workers.thread", {role, scope}),
+      send: (input: unknown) => request("workers.send", input),
+    },
+    media: {
+      pick: (options?: unknown) => request("media.pick", options ?? {}),
+      list: () => request("media.list"),
+      get: (id: string) => request("media.get", { id }),
+      url: (id: string) => request("media.url", { id }),
+      relink: (id: string) => request("media.relink", { id }),
+      relinkDirectory: () => request("media.relinkDirectory"),
+      registerPluginFile: (path: string) => request("media.registerPluginFile", { path }),
+      registerWorkspaceFile: (path: string) => request("media.registerWorkspaceFile", { path }),
+      readText: (id: string) => request("media.readText", { id }).then((r) => r.content),
+      prepareImage: (id: string) => request("media.prepareImage", { id }),
+      copyToWorkspace: (id: string, to: string) => request("media.copyToWorkspace", { id, to }),
+      remove: (id: string) => request("media.remove", { id }),
+    },
     request,
     on: transport.on,
     host: {
@@ -73,7 +97,7 @@ export function createPluginHost(pluginId: string, transport: PluginHostTranspor
       list: (filter?: unknown) => request("tasks.list", filter ?? {}),
       events: (after: number) => request("tasks.events", { after }),
       cancel: (taskId: string) => request("tasks.cancel", { taskId }),
-      retry: (taskId: string) => request("tasks.retry", { taskId }),
+      retry: (taskId: string, options?: TaskRetryOptions) => request("tasks.retry", { ...options, taskId }),
       resume: (taskId: string, input: unknown) => request("tasks.resume", { taskId, input }),
       claim: (kinds: string[]) => request("tasks.claim", { kinds }),
       heartbeat: (payload: unknown) => request("tasks.heartbeat", payload),

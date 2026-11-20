@@ -27,6 +27,9 @@ pub struct AgentToolSpec {
     /// Ids of parent tools the sub-agent may use.
     #[serde(default)]
     pub tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub object_scope: Option<Vec<Value>>,
     #[serde(default)]
     pub max_iterations: Option<usize>,
 }
@@ -44,6 +47,9 @@ pub struct SubAgentConfig {
     /// Offers the `agent.create` tool.
     #[serde(default)]
     pub allow_create: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub isolate_context: bool,
     #[serde(default)]
     pub agents: Vec<AgentToolSpec>,
 }
@@ -124,16 +130,21 @@ pub fn upsert_agent_tool_spec(agents: &mut Vec<AgentToolSpec>, spec: AgentToolSp
     }
 }
 
-pub(super) fn agent_create_definition(tools: &[AgentTool]) -> ModelToolDefinition {
+pub(super) fn agent_create_definition(
+    tools: &[AgentTool],
+    isolate_context: bool,
+) -> ModelToolDefinition {
     let ids = tools
         .iter()
+        .filter(|tool| tool.can_delegate())
         .map(|tool| tool.id.as_str())
         .collect::<Vec<_>>();
     ModelToolDefinition {
         id: AGENT_CREATE_TOOL_ID.into(),
         name: "Create agent".into(),
         description: format!(
-            "Create (or replace, by id) a specialised sub-agent you can then call as tool {SUB_AGENT_TOOL_PREFIX}<id>. It runs on its own with the instructions you write as its system prompt and only the tools you give it, sees the same context blocks as you but not this conversation, and returns a text result. Agents stay available for later messages in this conversation. Use it for focused work worth delegating (drafting, reviewing, research, analysis); at most {MAX_SUB_AGENTS} agents."
+            "Create a specialised agent callable as {SUB_AGENT_TOOL_PREFIX}<id>. It receives your instructions and selected tools. {} It returns a text result. Define up to {MAX_SUB_AGENTS} agents.",
+            if isolate_context { "Include the necessary context in the assignment." } else { "It receives the current context blocks." }
         ),
         input_schema: json!({
             "type": "object",
@@ -143,6 +154,9 @@ pub(super) fn agent_create_definition(tools: &[AgentTool]) -> ModelToolDefinitio
                 "description": { "type": "string", "description": "When to call it." },
                 "instructions": { "type": "string", "description": "Its system prompt: role, what to do, what to return." },
                 "tools": { "type": "array", "items": { "type": "string", "enum": ids }, "description": "Tool ids it may use." },
+                "objectScope": { "type": "array", "items": { "type": "object", "properties": {
+                    "pluginId": { "type": "string" }, "kind": { "type": "string" }, "id": { "type": "string" }
+                }, "required": ["pluginId","kind","id"], "additionalProperties": false }, "description": "Exact plugin objects the child can access with its tools." },
                 "maxIterations": { "type": "number", "description": format!("Model steps it may take (default {SUB_AGENT_DEFAULT_ITERATIONS}, at most {SUB_AGENT_MAX_ITERATIONS}).") }
             },
             "required": ["id", "name", "instructions"]
@@ -167,6 +181,13 @@ pub(super) fn define_sub_agent(
         .map(|tool| tool.id.clone())
         .collect::<Vec<_>>();
     validate_agent_tool_spec(&spec, &tool_ids, &task.sub_agents.agents)?;
+    for tool in task
+        .tools
+        .iter()
+        .filter(|tool| spec.tools.contains(&tool.id))
+    {
+        tool.for_delegate(spec.object_scope.as_deref().unwrap_or_default())?;
+    }
     upsert_agent_tool_spec(&mut task.sub_agents.agents, spec.clone());
     Ok(spec)
 }
@@ -222,13 +243,19 @@ pub(super) fn sub_agent_task(
         .child(spec.id.clone(), frame.run_id.clone())?;
     task.system_prompt = spec.instructions.clone();
     task.final_instructions = SUB_AGENT_FINAL_INSTRUCTIONS.into();
-    task.context = parent.context.clone();
+    if !parent.sub_agents.isolate_context {
+        task.context = parent.context.clone();
+    }
+    task.sub_agents.isolate_context = parent.sub_agents.isolate_context;
     task.tools = parent
         .tools
         .iter()
         .filter(|t| spec.tools.contains(&t.id))
-        .cloned()
-        .collect();
+        .map(|tool| {
+            tool.for_delegate(spec.object_scope.as_deref().unwrap_or_default())
+                .map_err(AgentError::Output)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     task.max_iterations = spec
         .max_iterations
         .unwrap_or(SUB_AGENT_DEFAULT_ITERATIONS)

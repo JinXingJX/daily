@@ -6,6 +6,7 @@ import { t } from "./i18n";
 const manager = new WorkspaceWindowManager();
 // Plugin modules are imported into the app window from their own folder origins.
 protocol.registerSchemesAsPrivileged([
+  { scheme: "daily-media", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   { scheme: "daily-plugin", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, codeCache: true } },
 ]);
 let quitRequested = false;

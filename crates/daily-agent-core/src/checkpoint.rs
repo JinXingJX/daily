@@ -313,7 +313,7 @@ impl RunCheckpoint {
         );
         let mut children = Vec::new();
         hydrate(&mut checkpoint, &action, bindings, &store, &mut children).await?;
-        let action = if matches!(self.phase, CheckpointPhase::Delegating) {
+        let action = if has_delegated_checkpoint(self) {
             ResumeAction::Continue
         } else {
             action
@@ -326,6 +326,12 @@ impl RunCheckpoint {
     }
 }
 
+fn has_delegated_checkpoint(checkpoint: &RunCheckpoint) -> bool {
+    matches!(checkpoint.phase, CheckpointPhase::Delegating)
+        || (matches!(checkpoint.phase, CheckpointPhase::WaitingInput)
+            && checkpoint.task.resume_sub_agent.is_some())
+}
+
 fn hydrate<'a>(
     checkpoint: &'a mut RunCheckpoint,
     action: &'a ResumeAction,
@@ -335,7 +341,7 @@ fn hydrate<'a>(
 ) -> Pin<Box<dyn Future<Output = Result<(), AgentError>> + Send + 'a>> {
     Box::pin(async move {
         checkpoint.validate()?;
-        if !matches!(checkpoint.phase, CheckpointPhase::Delegating) {
+        if !has_delegated_checkpoint(checkpoint) {
             return Ok(());
         }
         let frame = checkpoint.task.resume_sub_agent.as_mut().ok_or_else(|| {
@@ -385,6 +391,7 @@ fn hydrate<'a>(
             ));
         }
         checkpoint.phase = CheckpointPhase::Ready;
+        checkpoint.pending = None;
         Ok(())
     })
 }
