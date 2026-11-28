@@ -64,9 +64,7 @@ pub(crate) async fn plugin_agent_run(
             .cloned()
             .ok_or_else(|| "No agent app is available.".to_string())?;
         let spec = AgentSpec::for_embedded(Some(&agent_app));
-        let manifests = app_state
-            .plugins
-            .prompt_manifests(&spec.plugin_ids);
+        let manifests = app_state.plugins.prompt_manifests(&spec.plugin_ids);
         let runtime_input = TurnRuntimeInput {
             capability_resume: None,
             host_tools: Vec::new(),
@@ -158,9 +156,7 @@ pub(crate) async fn plugin_agent_resume(
             .cloned()
             .ok_or_else(|| "Pending agent run references an unavailable agent app.".to_string())?;
         let spec = AgentSpec::for_embedded(Some(&agent_app));
-        let manifests = app_state
-            .plugins
-            .prompt_manifests(&spec.plugin_ids);
+        let manifests = app_state.plugins.prompt_manifests(&spec.plugin_ids);
         let observation = AgentToolObservation::resumed(
             pending.pending_tool.tool_id.clone(),
             pending.pending_tool.tool_name.clone(),

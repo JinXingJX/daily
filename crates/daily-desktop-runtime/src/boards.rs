@@ -5,15 +5,18 @@
 //! Enforces strict ID validation, atomic writes, collection bounds, `HumanLocked`
 //! immutability, and physics-repelled safe placement for Agent proposals.
 
-use crate::fs_utils::atomic_write;
+use crate::fs_utils::sandbox::resolve_sandboxed_path;
+use crate::fs_utils::{atomic_write, read_limited_utf8};
 use crate::limits::APP_PRIVATE_DIR_NAME;
 use crate::runtime::context::{EventCallback, RuntimeContext};
-use crate::util::unix_timestamp;
+use crate::util::{random_hex, unix_timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+static BOARD_IO_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) const DEFAULT_BOARD_ID: &str = "main";
 const BOARDS_DIR_NAME: &str = "boards";
@@ -223,23 +226,22 @@ pub(crate) fn valid_board_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn boards_dir(root: &Path) -> PathBuf {
-    root.join(APP_PRIVATE_DIR_NAME).join(BOARDS_DIR_NAME)
+fn boards_dir(root: &Path) -> Result<PathBuf, String> {
+    resolve_sandboxed_path(root, &format!("{APP_PRIVATE_DIR_NAME}/{BOARDS_DIR_NAME}"))
 }
 
 fn board_file(root: &Path, id: &str) -> Result<PathBuf, String> {
     if !valid_board_id(id) {
         return Err(format!("Invalid board id: {id}"));
     }
-    Ok(boards_dir(root).join(format!("{id}.json")))
+    resolve_sandboxed_path(
+        root,
+        &format!("{APP_PRIVATE_DIR_NAME}/{BOARDS_DIR_NAME}/{id}.json"),
+    )
 }
 
 fn read_board_file(path: &Path) -> Result<BoardDocument, String> {
-    let meta = fs::metadata(path).map_err(|e| format!("Failed to stat board: {e}"))?;
-    if meta.len() > MAX_BOARD_BYTES {
-        return Err("Board file exceeds size limit.".into());
-    }
-    let text = fs::read_to_string(path).map_err(|e| format!("Failed to read board: {e}"))?;
+    let text = read_limited_utf8(path, MAX_BOARD_BYTES as usize, "board file")?;
     let doc: BoardDocument =
         serde_json::from_str(&text).map_err(|e| format!("Malformed board JSON: {e}"))?;
     validate_board(&doc)?;
@@ -444,7 +446,10 @@ fn write_board(root: &Path, doc: &BoardDocument) -> Result<(), String> {
 }
 
 pub(crate) fn list(root: &Path) -> Result<Value, String> {
-    let dir = boards_dir(root);
+    let _guard = BOARD_IO_LOCK
+        .lock()
+        .map_err(|_| "Board storage is unavailable.".to_string())?;
+    let dir = boards_dir(root)?;
     let mut summaries = Vec::new();
     if dir.is_dir() {
         let mut entries: Vec<_> = fs::read_dir(&dir)
@@ -498,35 +503,52 @@ pub(crate) fn get_doc(root: &Path, id: &str) -> Result<BoardDocument, String> {
 }
 
 pub(crate) fn get(root: &Path, input: Value) -> Result<Value, String> {
-    let parsed: GetBoardInput = serde_json::from_value(input)
-        .unwrap_or(GetBoardInput {
+    let parsed: GetBoardInput = if input.is_null() {
+        GetBoardInput {
             id: DEFAULT_BOARD_ID.into(),
-        });
+        }
+    } else {
+        serde_json::from_value(input).map_err(|e| format!("Invalid board_get parameters: {e}"))?
+    };
+    let _guard = BOARD_IO_LOCK
+        .lock()
+        .map_err(|_| "Board storage is unavailable.".to_string())?;
     let doc = get_doc(root, &parsed.id)?;
     serde_json::to_value(doc).map_err(|e| e.to_string())
 }
 
 pub(crate) fn save(app: &RuntimeContext, mut doc: BoardDocument) -> Result<Value, String> {
     let root = app.store.project_root.as_path();
-    let existing = board_file(root, &doc.id)
-        .ok()
-        .filter(|p| p.is_file())
-        .and_then(|p| read_board_file(&p).ok());
-    if existing.is_none() {
-        let dir = boards_dir(root);
-        let count = fs::read_dir(&dir)
-            .map(|rd| rd.filter_map(Result::ok).count())
-            .unwrap_or(0);
-        if count >= MAX_BOARDS {
-            return Err(format!("Workspace reached maximum board limit ({MAX_BOARDS})."));
+    {
+        let _guard = BOARD_IO_LOCK
+            .lock()
+            .map_err(|_| "Board storage is unavailable.".to_string())?;
+        let existing = board_file(root, &doc.id)
+            .ok()
+            .filter(|p| p.is_file())
+            .and_then(|p| read_board_file(&p).ok());
+        if existing.is_none() {
+            let dir = boards_dir(root)?;
+            let count = fs::read_dir(&dir)
+                .map(|rd| rd.filter_map(Result::ok).count())
+                .unwrap_or(0);
+            if count >= MAX_BOARDS {
+                return Err(format!(
+                    "Workspace reached maximum board limit ({MAX_BOARDS})."
+                ));
+            }
         }
+        let next_rev = existing.map_or(doc.revision.max(1), |prev| {
+            prev.revision.max(doc.revision) + 1
+        });
+        doc.revision = next_rev;
+        doc.updated_at = unix_timestamp();
+        write_board(root, &doc)?;
     }
-    let next_rev = existing
-        .map_or(doc.revision.max(1), |prev| prev.revision.max(doc.revision) + 1);
-    doc.revision = next_rev;
-    doc.updated_at = unix_timestamp();
-    write_board(root, &doc)?;
-    let _ = app.emit("boards://changed", json!({ "boardId": doc.id, "revision": doc.revision }));
+    let _ = app.emit(
+        "boards://changed",
+        json!({ "boardId": doc.id, "revision": doc.revision }),
+    );
     serde_json::to_value(doc).map_err(|e| e.to_string())
 }
 
@@ -534,17 +556,28 @@ pub(crate) fn delete(app: &RuntimeContext, input: DeleteBoardInput) -> Result<Va
     if input.id == DEFAULT_BOARD_ID {
         return Err("Cannot delete the primary workspace board.".into());
     }
-    let path = board_file(&app.store.project_root, &input.id)?;
-    if path.is_file() {
-        fs::remove_file(&path).map_err(|e| format!("Failed to delete board: {e}"))?;
+    {
+        let _guard = BOARD_IO_LOCK
+            .lock()
+            .map_err(|_| "Board storage is unavailable.".to_string())?;
+        let path = board_file(&app.store.project_root, &input.id)?;
+        if path.is_file() {
+            fs::remove_file(&path).map_err(|e| format!("Failed to delete board: {e}"))?;
+        }
     }
-    let _ = app.emit("boards://changed", json!({ "boardId": input.id, "deleted": true }));
+    let _ = app.emit(
+        "boards://changed",
+        json!({ "boardId": input.id, "deleted": true }),
+    );
     Ok(json!({ "deleted": true, "id": input.id }))
 }
 
 pub(crate) fn propose(app: &RuntimeContext, input: ProposeBoardInput) -> Result<Value, String> {
     let doc = apply_proposal(&app.store.project_root, input)?;
-    let _ = app.emit("boards://changed", json!({ "boardId": doc.id, "revision": doc.revision }));
+    let _ = app.emit(
+        "boards://changed",
+        json!({ "boardId": doc.id, "revision": doc.revision }),
+    );
     serde_json::to_value(doc).map_err(|e| e.to_string())
 }
 
@@ -554,8 +587,8 @@ pub(crate) fn propose_from_rpc(
     payload: Value,
     emit: Option<Arc<EventCallback>>,
 ) -> Result<Value, String> {
-    let mut input: ProposeBoardInput =
-        serde_json::from_value(payload).map_err(|e| format!("Invalid board.propose payload: {e}"))?;
+    let mut input: ProposeBoardInput = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid board.propose payload: {e}"))?;
     if input.author_agent.is_none() {
         input.author_agent = Some(plugin_id.to_owned());
     }
@@ -571,7 +604,13 @@ pub(crate) fn propose_from_rpc(
 
 /// Applies an Agent or Plugin proposal onto a board with strict `HumanLocked` protection
 /// and physics-repelled non-overlapping placement outside the Human's focus zone.
-pub(crate) fn apply_proposal(root: &Path, input: ProposeBoardInput) -> Result<BoardDocument, String> {
+pub(crate) fn apply_proposal(
+    root: &Path,
+    input: ProposeBoardInput,
+) -> Result<BoardDocument, String> {
+    let _guard = BOARD_IO_LOCK
+        .lock()
+        .map_err(|_| "Board storage is unavailable.".to_string())?;
     let mut doc = get_doc(root, &input.board_id)?;
     let author = input.author_agent.unwrap_or_else(|| "Agent".into());
     let avoid = input
@@ -579,13 +618,13 @@ pub(crate) fn apply_proposal(root: &Path, input: ProposeBoardInput) -> Result<Bo
         .zip(input.avoid_y)
         .filter(|(x, y)| x.is_finite() && y.is_finite());
 
-    for (idx, proposed) in input.nodes.into_iter().enumerate() {
+    for proposed in input.nodes {
         let width = proposed.width.unwrap_or(288.).clamp(140., 680.);
         let height = proposed.height.unwrap_or(164.).clamp(72., 520.);
         let node_id = proposed
             .id
             .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| format!("agent-node-{}-{}", unix_timestamp(), idx));
+            .unwrap_or_else(|| format!("agent-node-{}", random_hex(8)));
 
         if let Some(existing) = doc.nodes.iter_mut().find(|n| n.id == node_id) {
             if existing.sovereignty == NodeSovereignty::HumanLocked {
@@ -632,7 +671,7 @@ pub(crate) fn apply_proposal(root: &Path, input: ProposeBoardInput) -> Result<Bo
         });
     }
 
-    for (idx, edge) in input.edges.into_iter().enumerate() {
+    for edge in input.edges {
         if doc.edges.len() >= MAX_EDGES {
             break;
         }
@@ -644,7 +683,7 @@ pub(crate) fn apply_proposal(root: &Path, input: ProposeBoardInput) -> Result<Bo
         let edge_id = edge
             .id
             .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| format!("agent-edge-{}-{}", unix_timestamp(), idx));
+            .unwrap_or_else(|| format!("agent-edge-{}", random_hex(8)));
         if !doc.edges.iter().any(|e| e.id == edge_id) {
             doc.edges.push(BoardEdge {
                 id: edge_id,
@@ -825,8 +864,47 @@ mod tests {
         let center_y = placed.y + placed.height * 0.5;
         let dist = ((center_x - 500.).powi(2) + (center_y - 300.).powi(2)).sqrt();
         assert!(dist >= HUMAN_AVOID_RADIUS, "dist was {dist}");
-        assert!(updated.edges.iter().any(|e| e.to_node == "evidence-1" && e.provisional));
+        assert!(updated
+            .edges
+            .iter()
+            .any(|e| e.to_node == "evidence-1" && e.provisional));
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn consecutive_proposals_without_ids_do_not_collide_and_get_rejects_bad_params() {
+        let root = temp_workspace();
+        let make_input = |title: &str| ProposeBoardInput {
+            board_id: DEFAULT_BOARD_ID.into(),
+            author_agent: Some("Agent".into()),
+            avoid_x: None,
+            avoid_y: None,
+            nodes: vec![ProposedNode {
+                id: None,
+                kind: BoardNodeKind::NoteCard,
+                title: title.into(),
+                subtitle: None,
+                x: None,
+                y: None,
+                width: None,
+                height: None,
+                file_path: None,
+                plugin_id: None,
+                plugin_object_id: None,
+                worktree_branch: None,
+                body: None,
+            }],
+            edges: vec![],
+        };
+        let first = apply_proposal(&root, make_input("Note A")).unwrap();
+        let second = apply_proposal(&root, make_input("Note B")).unwrap();
+        assert_eq!(second.nodes.len(), first.nodes.len() + 1);
+        assert!(second.nodes.iter().any(|n| n.title == "Note A"));
+        assert!(second.nodes.iter().any(|n| n.title == "Note B"));
+
+        assert!(get(&root, json!({"id": 12345})).is_err());
+        assert!(get(&root, Value::Null).is_ok());
         let _ = fs::remove_dir_all(root);
     }
 }

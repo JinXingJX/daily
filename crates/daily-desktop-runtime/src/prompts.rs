@@ -1,6 +1,6 @@
 use crate::{
     agent::AgentStore,
-    util::{home_dir, unique_stamp, unix_timestamp},
+    util::{random_hex, unix_timestamp, user_daily_dir},
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -23,17 +23,20 @@ struct Prompt {
 }
 
 fn user_path() -> Result<std::path::PathBuf, String> {
-    Ok(home_dir()
-        .ok_or("The user settings directory is unavailable.")?
-        .join(".daily/prompt-templates.sqlite3"))
+    Ok(user_daily_dir()?.join("prompt-templates.sqlite3"))
 }
 
 fn user_db() -> Result<Connection, String> {
     let path = user_path()?;
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        crate::fs_utils::restrict_to_owner(parent);
+    }
     let db = Connection::open(&path).map_err(|e| e.to_string())?;
     crate::fs_utils::restrict_to_owner(&path);
-    db.busy_timeout(Duration::from_secs(3))
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
         .map_err(|e| e.to_string())?;
     initialize(&db)?;
     Ok(db)
@@ -171,7 +174,7 @@ fn save_personal(db: &Connection, input: Value) -> Result<Value, String> {
     prompt.version = unix_timestamp().max(version.saturating_add(1));
     prompt.plugin_id = None;
     if prompt.id.is_empty() {
-        prompt.id = format!("personal-{}", unique_stamp());
+        prompt.id = format!("personal-{}", random_hex(8));
         db.execute(
             "INSERT INTO prompts VALUES(?,?,?)",
             params![prompt.id, prompt.version as i64, json!(prompt).to_string()],

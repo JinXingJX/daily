@@ -142,10 +142,11 @@ pub(crate) fn stop_session_turn(
     state: &AgentStore,
 ) -> Result<AppSnapshot, String> {
     crate::agent::turn::start::stop_session_turn(&app, state, input.session_id)?;
+    let include_session = !crate::runtime::events::scoped(&app);
     let snapshot = state
         .state
         .lock()
         .map_err(|_| "Application state is unavailable.".to_string())?
-        .snapshot();
+        .snapshot_for(include_session);
     Ok(snapshot)
 }

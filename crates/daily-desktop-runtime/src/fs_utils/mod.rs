@@ -131,7 +131,12 @@ fn write_atomically(path: &Path, contents: &[u8], private: bool) -> Result<(), S
 }
 
 pub fn read_limited_utf8(path: &Path, limit: usize, label: &str) -> Result<String, String> {
-    let metadata = fs::metadata(path)
+    use std::io::Read;
+
+    let file = fs::File::open(path)
+        .map_err(|error| format!("Failed to open {label} {}: {error}", path.display()))?;
+    let metadata = file
+        .metadata()
         .map_err(|error| format!("Failed to inspect {label} {}: {error}", path.display()))?;
     if metadata.len() > limit as u64 {
         return Err(format!(
@@ -139,7 +144,9 @@ pub fn read_limited_utf8(path: &Path, limit: usize, label: &str) -> Result<Strin
             path.display()
         ));
     }
-    let bytes = fs::read(path)
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(limit));
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| format!("Failed to read {label} {}: {error}", path.display()))?;
     if bytes.len() > limit {
         return Err(format!(

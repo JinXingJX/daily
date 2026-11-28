@@ -42,21 +42,34 @@ pub(crate) fn catalog(store: &AgentStore, plugin_ids: &[String]) -> Result<Value
 }
 
 pub(crate) fn get(store: &AgentStore, plugin_ids: &[String], id: &str) -> Result<Value, String> {
-    let (owner, key) = id.split_once('/').ok_or("Select a skill from the catalog.")?;
-    let (kind, key) = key.split_once('/').ok_or("Select a skill from the catalog.")?;
+    let (owner, key) = id
+        .split_once('/')
+        .ok_or("Select a skill from the catalog.")?;
+    let (kind, key) = key
+        .split_once('/')
+        .ok_or("Select a skill from the catalog.")?;
     let (plugin, root, manifest_dir) = {
         let state = store.state.lock().map_err(|error| error.to_string())?;
-        let plugin = state.plugins.prompt_manifests(plugin_ids).into_iter()
+        let plugin = state
+            .plugins
+            .prompt_manifests(plugin_ids)
+            .into_iter()
             .find(|plugin| plugin.identifier == owner)
             .ok_or("Skill is unavailable to this agent.")?;
         let root = state.plugins.plugin_root_dir(owner);
-        let manifest_dir = state.plugins.local_dev_manifest_path(owner)
+        let manifest_dir = state
+            .plugins
+            .local_dev_manifest_path(owner)
             .and_then(|path| path.parent().map(Path::to_path_buf));
         (plugin, root, manifest_dir)
     };
     let body = match kind {
         "skill" => {
-            let skill = plugin.contributes.skills().iter().find(|skill| skill.id == key)
+            let skill = plugin
+                .contributes
+                .skills()
+                .iter()
+                .find(|skill| skill.id == key)
                 .ok_or("Skill is unavailable to this agent.")?;
             read_plugin_skill_markdown(
                 &root.ok_or("Plugin skill directory is unavailable.")?,
@@ -64,8 +77,14 @@ pub(crate) fn get(store: &AgentStore, plugin_ids: &[String], id: &str) -> Result
                 &skill.path,
             )?
         }
-        "prompt" => plugin.contributes.prompts().iter().find(|prompt| prompt.id == key)
-            .ok_or("Skill is unavailable to this agent.")?.body.clone(),
+        "prompt" => plugin
+            .contributes
+            .prompts()
+            .iter()
+            .find(|prompt| prompt.id == key)
+            .ok_or("Skill is unavailable to this agent.")?
+            .body
+            .clone(),
         _ => return Err("Skill is unavailable to this agent.".into()),
     };
     Ok(json!({"id": id, "body": body}))

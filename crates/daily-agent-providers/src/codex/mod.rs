@@ -587,8 +587,12 @@ fn read_codex_installation_id(codex_home: Option<&str>) -> Option<String> {
     if !path.is_file() {
         return None;
     }
-    let raw = read_limited_utf8(&path, MAX_CODEX_INSTALLATION_ID_BYTES, "Codex installation id")
-        .ok()?;
+    let raw = read_limited_utf8(
+        &path,
+        MAX_CODEX_INSTALLATION_ID_BYTES,
+        "Codex installation id",
+    )
+    .ok()?;
     let trimmed = raw.trim();
     (!trimmed.is_empty()
         && trimmed

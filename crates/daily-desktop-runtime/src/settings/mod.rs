@@ -1,10 +1,11 @@
 use crate::agent::{AgentConfig, AgentConfigView};
+use crate::fs_utils::sandbox::resolve_sandboxed_path;
 use crate::fs_utils::{atomic_write, atomic_write_private, read_limited_utf8, restrict_to_owner};
 use crate::harness::{
     is_builtin_harness_id, normalize_harnesses, DeleteHarnessConfigInput, HarnessConfig,
     HarnessPermissionMode, HarnessStatusView, SaveHarnessConfigInput, DEFAULT_NATIVE_HARNESS_ID,
 };
-use crate::limits::{CHAT_MAX_ITERATIONS, MAX_OUTPUT_TOKENS};
+use crate::limits::{APP_PRIVATE_DIR_NAME, CHAT_MAX_ITERATIONS, MAX_OUTPUT_TOKENS};
 use crate::model::{
     default_codex_models, normalize_codex_model, normalize_provider_model, ModelAuthConfig,
     ModelConfig, ModelConfigView, ModelProviderKind, DEFAULT_CODEX_AUTH_CONFIG_ID,
@@ -13,8 +14,10 @@ use crate::model::{
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-const APP_SETTINGS_DIR: &str = ".daily";
+static SETTINGS_IO_LOCK: Mutex<()> = Mutex::new(());
+
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const LOCAL_SETTINGS_FILE_NAME: &str = "settings.local.json";
 const MAX_SETTINGS_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -174,10 +177,8 @@ pub fn default_settings(project_root: &Path) -> Result<LoadedSettings, String> {
     apply_auth_patch(&mut model, &default_document.auth);
     normalize_model_selection(&mut model);
     let harnesses = normalize_harnesses(default_document.harnesses.clone());
-    let default_harness_id = resolve_default_harness_id(
-        default_document.default_harness_id.as_deref(),
-        &harnesses,
-    );
+    let default_harness_id =
+        resolve_default_harness_id(default_document.default_harness_id.as_deref(), &harnesses);
     let view = SettingsView {
         precedence_note: PRECEDENCE_NOTE.into(),
         warnings: Vec::new(),
@@ -297,6 +298,9 @@ pub fn save_settings_file(
     project_root: &Path,
     input: SaveSettingsFileInput,
 ) -> Result<LoadedSettings, String> {
+    let _guard = SETTINGS_IO_LOCK
+        .lock()
+        .map_err(|_| "Settings storage is unavailable.".to_string())?;
     let path = scope_path(project_root, input.scope)?;
     if input.content.len() > MAX_SETTINGS_FILE_BYTES {
         return Err(format!(
@@ -403,17 +407,15 @@ pub fn save_harness_config(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err("Harness id must be 1-64 ASCII letters, digits, hyphens, or underscores.".into());
+        return Err(
+            "Harness id must be 1-64 ASCII letters, digits, hyphens, or underscores.".into(),
+        );
     }
     if config.kind.is_acp() && config.command.trim().is_empty() {
         return Err("An ACP harness requires an executable command.".into());
     }
     edit_user_settings(project_root, |root| {
-        let mut list = root
-            .get("harnesses")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<Vec<HarnessConfig>>(value).ok())
-            .unwrap_or_default();
+        let mut list = parse_optional_array::<HarnessConfig>(root.get("harnesses"), "harnesses")?;
         if let Some(slot) = list.iter_mut().find(|existing| existing.id == config.id) {
             *slot = config;
         } else {
@@ -436,15 +438,14 @@ pub fn delete_harness_config(
         return Err("Built-in agent harnesses cannot be deleted.".into());
     }
     edit_user_settings(project_root, |root| {
-        let mut list = root
-            .get("harnesses")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<Vec<HarnessConfig>>(value).ok())
-            .unwrap_or_default();
+        let mut list = parse_optional_array::<HarnessConfig>(root.get("harnesses"), "harnesses")?;
         let before = list.len();
         list.retain(|item| item.id != input.id);
         if list.len() == before {
-            return Err(format!("Harness configuration '{}' was not found.", input.id));
+            return Err(format!(
+                "Harness configuration '{}' was not found.",
+                input.id
+            ));
         }
         root.insert(
             "harnesses".into(),
@@ -477,17 +478,16 @@ pub fn apply_probe_to_harness(
     } else {
         status.models.clone()
     };
-    let next_default_model = if !existing.default_model.is_empty()
-        && next_models.contains(&existing.default_model)
-    {
-        existing.default_model.clone()
-    } else {
-        status
-            .default_model
-            .clone()
-            .or_else(|| next_models.first().cloned())
-            .unwrap_or_else(|| existing.default_model.clone())
-    };
+    let next_default_model =
+        if !existing.default_model.is_empty() && next_models.contains(&existing.default_model) {
+            existing.default_model.clone()
+        } else {
+            status
+                .default_model
+                .clone()
+                .or_else(|| next_models.first().cloned())
+                .unwrap_or_else(|| existing.default_model.clone())
+        };
     let next_thought_levels = if status.thought_levels.is_empty() {
         existing.thought_levels.clone()
     } else {
@@ -524,7 +524,10 @@ fn resolve_default_harness_id(candidate: Option<&str>, harnesses: &[HarnessConfi
     DEFAULT_NATIVE_HARNESS_ID.to_string()
 }
 
-pub fn set_default_harness(project_root: &Path, harness_id: &str) -> Result<LoadedSettings, String> {
+pub fn set_default_harness(
+    project_root: &Path,
+    harness_id: &str,
+) -> Result<LoadedSettings, String> {
     let trimmed = harness_id.trim();
     let current = load_settings(project_root)?;
     if !current
@@ -589,11 +592,7 @@ pub fn update_harness_runtime_defaults(
             "defaultHarnessId".into(),
             serde_json::Value::String(harness.id.clone()),
         );
-        let mut list = root
-            .get("harnesses")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<Vec<HarnessConfig>>(value).ok())
-            .unwrap_or_default();
+        let mut list = parse_optional_array::<HarnessConfig>(root.get("harnesses"), "harnesses")?;
         if let Some(slot) = list.iter_mut().find(|existing| existing.id == harness.id) {
             *slot = harness.clone();
         } else {
@@ -639,11 +638,8 @@ pub fn delete_auth_settings(
             .get_mut("auth")
             .and_then(serde_json::Value::as_object_mut)
             .ok_or_else(|| "User settings have no provider configurations.".to_string())?;
-        let mut configs = auth
-            .get("configs")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<Vec<ModelAuthConfig>>(value).ok())
-            .unwrap_or_default();
+        let mut configs =
+            parse_optional_array::<ModelAuthConfig>(auth.get("configs"), "auth.configs")?;
         let before = configs.len();
         configs.retain(|config| config.id != input.id);
         if configs.len() == before {
@@ -684,11 +680,25 @@ pub(crate) fn save_auth_config(
     })
 }
 
+fn parse_optional_array<T: serde::de::DeserializeOwned>(
+    value: Option<&serde_json::Value>,
+    field: &str,
+) -> Result<Vec<T>, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(raw) => serde_json::from_value(raw.clone())
+            .map_err(|error| format!("User settings '{field}' is malformed: {error}")),
+    }
+}
+
 /// Applies `edit` to the user settings JSON (preserving unknown keys) and reloads.
 fn edit_user_settings(
     project_root: &Path,
     edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), String>,
 ) -> Result<LoadedSettings, String> {
+    let _guard = SETTINGS_IO_LOCK
+        .lock()
+        .map_err(|_| "Settings storage is unavailable.".to_string())?;
     seed_user_settings_if_missing(project_root)?;
     let path = scope_path(project_root, SettingsScope::User)?;
     let raw = read_limited_utf8(&path, MAX_SETTINGS_FILE_BYTES, "user settings")?;
@@ -725,12 +735,10 @@ fn update_auth_document(
     config: ModelAuthConfig,
     select: bool,
 ) -> Result<(), String> {
-    let existing_configs = root
-        .get("auth")
-        .and_then(|auth| auth.get("configs"))
-        .cloned()
-        .and_then(|value| serde_json::from_value::<Vec<ModelAuthConfig>>(value).ok())
-        .unwrap_or_default();
+    let existing_configs = parse_optional_array::<ModelAuthConfig>(
+        root.get("auth").and_then(|auth| auth.get("configs")),
+        "auth.configs",
+    )?;
     let selected_config_id = config.id.clone();
     let selected_default_model = config.default_model.clone();
 
@@ -806,7 +814,9 @@ fn apply_model_patch(config: &mut ModelConfig, patch: &ModelSettingsPatch) {
         }
     }
     if let Some(temperature) = patch.temperature {
-        config.temperature = temperature.clamp(0.0, 2.0);
+        if temperature.is_finite() {
+            config.temperature = temperature.clamp(0.0, 2.0);
+        }
     }
     if let Some(max_output_tokens) = patch.max_output_tokens {
         config.max_output_tokens = max_output_tokens.clamp(128, MAX_OUTPUT_TOKENS);
@@ -1029,21 +1039,16 @@ fn protect_credential_files(project_root: &Path) {
 
 fn scope_path(project_root: &Path, scope: SettingsScope) -> Result<PathBuf, String> {
     match scope {
-        SettingsScope::User => {
-            let directory = std::env::var_os("DAILY_USER_SETTINGS_DIR").map(PathBuf::from)
-                .filter(|path| path.is_absolute());
-            Ok(directory.unwrap_or(home_dir()?.join(APP_SETTINGS_DIR)).join(SETTINGS_FILE_NAME))
-        }
-        SettingsScope::Project => Ok(project_root.join(APP_SETTINGS_DIR).join(SETTINGS_FILE_NAME)),
-        SettingsScope::Local => Ok(project_root
-            .join(APP_SETTINGS_DIR)
-            .join(LOCAL_SETTINGS_FILE_NAME)),
+        SettingsScope::User => Ok(crate::util::user_daily_dir()?.join(SETTINGS_FILE_NAME)),
+        SettingsScope::Project => resolve_sandboxed_path(
+            project_root,
+            &format!("{APP_PRIVATE_DIR_NAME}/{SETTINGS_FILE_NAME}"),
+        ),
+        SettingsScope::Local => resolve_sandboxed_path(
+            project_root,
+            &format!("{APP_PRIVATE_DIR_NAME}/{LOCAL_SETTINGS_FILE_NAME}"),
+        ),
     }
-}
-
-fn home_dir() -> Result<PathBuf, String> {
-    crate::util::home_dir()
-        .ok_or_else(|| "Failed to resolve the user home directory for settings scope.".into())
 }
 
 #[cfg(test)]
@@ -1245,5 +1250,47 @@ mod tests {
         assert!(agy.codex_home.is_none());
         assert!(!agy.follow_codex);
         assert_eq!(agy.base_url, crate::model::types::DEFAULT_ANTIGRAVITY_URL);
+    }
+
+    #[test]
+    fn nan_temperature_is_ignored_and_malformed_arrays_are_not_wiped() {
+        let mut config = empty_model_config();
+        config.temperature = 0.7;
+        apply_model_patch(
+            &mut config,
+            &ModelSettingsPatch {
+                model: None,
+                temperature: Some(f32::NAN),
+                max_output_tokens: None,
+            },
+        );
+        assert!((config.temperature - 0.7).abs() < f32::EPSILON);
+
+        let mut root = serde_json::Map::new();
+        root.insert("harnesses".into(), json!("corrupt"));
+        assert!(parse_optional_array::<HarnessConfig>(root.get("harnesses"), "harnesses").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_settings_reject_symlink_targets() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!(
+            "daily-settings-symlink-test-{}",
+            crate::util::random_hex(8)
+        ));
+        let outside = root.join("secret.txt");
+        let project = root.join("repo");
+        fs::create_dir_all(project.join(APP_PRIVATE_DIR_NAME)).unwrap();
+        fs::write(&outside, "TOP_SECRET").unwrap();
+        symlink(
+            &outside,
+            project.join(APP_PRIVATE_DIR_NAME).join(SETTINGS_FILE_NAME),
+        )
+        .unwrap();
+
+        let err = scope_path(&project, SettingsScope::Project).unwrap_err();
+        assert!(err.contains("symbolic links"), "unexpected error: {err}");
+        let _ = fs::remove_dir_all(root);
     }
 }

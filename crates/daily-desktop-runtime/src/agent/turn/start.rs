@@ -122,7 +122,11 @@ pub(crate) fn apply_session_profile(
             } else if switched || bound_agent.model.trim().is_empty() {
                 bound_agent.model = harness.default_model.clone();
             }
-            if let Some(level) = session.thought_level.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(level) = session
+                .thought_level
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
                 bound_agent.thought_level = Some(level.to_string());
             } else if switched {
                 bound_agent.thought_level = harness.default_thought_level.clone();
@@ -143,7 +147,11 @@ pub(crate) fn apply_session_profile(
             if let Some(model) = session.model.as_deref().filter(|m| !m.trim().is_empty()) {
                 bound_agent.model = model.to_string();
             }
-            if let Some(level) = session.thought_level.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(level) = session
+                .thought_level
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
                 bound_agent.thought_level = Some(level.to_string());
             }
         }
@@ -214,11 +222,14 @@ pub(crate) fn start_router_turn(
             })
             .ok_or_else(|| "Session was not found.".to_string())
             .and_then(|(messages, memory, session_agent_id)| {
-                app_state.session(input.session_id)
+                app_state
+                    .session(input.session_id)
                     .and_then(|session| session.worker_binding.as_ref())
                     .map(|binding| &binding.profile)
-                    .or_else(|| session_agent_id
-                        .and_then(|id| app_state.agent_apps.iter().find(|agent| agent.id == id)))
+                    .or_else(|| {
+                        session_agent_id
+                            .and_then(|id| app_state.agent_apps.iter().find(|agent| agent.id == id))
+                    })
                     .or_else(|| app_state.agent_apps.iter().find(|agent| agent.id == 1))
                     .or_else(|| app_state.agent_apps.first())
                     .cloned()
@@ -232,17 +243,17 @@ pub(crate) fn start_router_turn(
                 return Err(error);
             }
         };
-        let is_worker = app_state.session(input.session_id)
+        let is_worker = app_state
+            .session(input.session_id)
             .is_some_and(|session| session.worker_binding.is_some());
         if let Some(session) = app_state.session(input.session_id).filter(|_| !is_worker) {
             apply_session_profile(&app_state, session, &mut bound_agent);
         }
         app_state.assign_turn_agent(input.session_id, turn_id, bound_agent.id, &bound_agent.name);
         let spec = AgentSpec::for_chat(&bound_agent, is_worker);
-        let runtime_plugin_manifests = app_state
-            .plugins
-            .prompt_manifests(&spec.plugin_ids);
-        let object = object.filter(|object| spec.router || spec.plugin_ids.contains(&object.plugin_id));
+        let runtime_plugin_manifests = app_state.plugins.prompt_manifests(&spec.plugin_ids);
+        let object =
+            object.filter(|object| spec.router || spec.plugin_ids.contains(&object.plugin_id));
         if let Some(turn) = app_state.turn_mut(input.session_id, turn_id) {
             turn.assigned_object = object.clone();
         }
@@ -273,10 +284,7 @@ pub(crate) fn start_router_turn(
                     .map_err(|e| e.to_string())?,
             ),
             runtime_checkpoint: None,
-            agent: spec.agent_config(
-                &app_state.agent_config,
-                &runtime_plugin_manifests,
-            ),
+            agent: spec.agent_config(&app_state.agent_config, &runtime_plugin_manifests),
             model: spec.model(&app_state.model_config),
             workspace_root: session_workspace_root,
             dialogue: session_messages.clone(),
@@ -292,7 +300,7 @@ pub(crate) fn start_router_turn(
         append_session_scope_prompt(
             &mut runtime_input.agent.system_prompt,
             session_project.as_ref(),
-        runtime_input.workspace_root.as_deref(),
+            runtime_input.workspace_root.as_deref(),
             session_plugin_id.as_deref(),
         );
         if let Some(target) = &object {
@@ -303,7 +311,10 @@ pub(crate) fn start_router_turn(
         }
         if let Some(template) = &template {
             let text = if let Some(body) = template["body"].as_str() {
-                format!("\nRequested prompt template ({}, revision {}):\n{body}", template["id"], template["version"])
+                format!(
+                    "\nRequested prompt template ({}, revision {}):\n{body}",
+                    template["id"], template["version"]
+                )
             } else {
                 format!("\nRequested plugin prompt ID: {}. Pass this ID to the Worker as part of the assignment.", template["id"])
             };
@@ -323,7 +334,9 @@ pub(crate) fn start_router_turn(
             request_prompt,
             images,
             runtime_input,
-            start_hook: event.is_none_or(|event| event < 0).then(|| bound_agent.on_start_hook.clone()),
+            start_hook: event
+                .is_none_or(|event| event < 0)
+                .then(|| bound_agent.on_start_hook.clone()),
             finish_hook: if event.is_none_or(|event| event < 0) {
                 bound_agent.on_finish_hook.clone()
             } else {
@@ -331,7 +344,10 @@ pub(crate) fn start_router_turn(
             },
             hooks,
         };
-        (app_state.changed_snapshot(&[plan.session_id], crate::runtime::events::scoped(app)), plan)
+        (
+            app_state.changed_snapshot(&[plan.session_id], crate::runtime::events::scoped(app)),
+            plan,
+        )
     };
 
     let emitted = emit_snapshot(app, &snapshot, &[plan.session_id]);
@@ -491,7 +507,10 @@ fn resume_run(
             finish_hook: agent_app.on_finish_hook.clone(),
             hooks,
         };
-        (app_state.changed_snapshot(&[plan.session_id], crate::runtime::events::scoped(app)), plan)
+        (
+            app_state.changed_snapshot(&[plan.session_id], crate::runtime::events::scoped(app)),
+            plan,
+        )
     };
 
     emit_snapshot(app, &snapshot, &[plan.session_id])?;
@@ -755,16 +774,28 @@ async fn run_turn(
             Ok(())
         };
 
-        let (is_worker, legacy_checkpoint) = store.state.lock().ok()
-            .and_then(|state| state.session(session_id).map(|session| {
-                let original_turn = session.turns.iter().find(|turn| turn.id == turn_id);
-                (session.worker_binding.is_some(),
-                 original_turn.is_some_and(|turn| turn.worker_event.is_none() && turn.checkpoint.is_some()))
-            }))
+        let (is_worker, legacy_checkpoint) = store
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state.session(session_id).map(|session| {
+                    let original_turn = session.turns.iter().find(|turn| turn.id == turn_id);
+                    (
+                        session.worker_binding.is_some(),
+                        original_turn.is_some_and(|turn| {
+                            turn.worker_event.is_none() && turn.checkpoint.is_some()
+                        }),
+                    )
+                })
+            })
             .unwrap_or_default();
         let spec = AgentSpec::for_chat(&bound_agent, is_worker);
         runtime_input.agent.system_prompt.push('\n');
-        runtime_input.agent.system_prompt.push_str(spec.instructions());
+        runtime_input
+            .agent
+            .system_prompt
+            .push_str(spec.instructions());
         let (primary_run_id, result) = if bound_agent.harness_kind.is_acp() {
             let harness = {
                 let state = store
@@ -779,12 +810,16 @@ async fn run_turn(
                         .iter()
                         .find(|h| h.id == bound_agent.harness_id)
                         .or_else(|| {
-                            (!spec.worker).then(|| state
-                                .settings
-                                .effective
-                                .harnesses
-                                .iter()
-                                .find(|h| h.kind == bound_agent.harness_kind)).flatten()
+                            (!spec.worker)
+                                .then(|| {
+                                    state
+                                        .settings
+                                        .effective
+                                        .harnesses
+                                        .iter()
+                                        .find(|h| h.kind == bound_agent.harness_kind)
+                                })
+                                .flatten()
                         })
                         .cloned()
                         .ok_or_else(|| {
@@ -838,12 +873,30 @@ async fn run_turn(
         } else {
             let mut runtime_input =
                 fold_chat_history(&store, session_id, turn_id, &http, runtime_input).await;
-            runtime_input.host_tools = spec.native_tools(app, session_id, turn_id, active_object.as_ref());
+            runtime_input.host_tools =
+                spec.native_tools(app, session_id, turn_id, active_object.as_ref());
             if legacy_checkpoint && spec.router {
-                let plugin_ids = store.state.lock().map(|state| state.plugins.installed_manifests()
-                    .into_iter().filter(|plugin| plugin.enabled).map(|plugin| plugin.identifier).collect::<Vec<_>>())
+                let plugin_ids = store
+                    .state
+                    .lock()
+                    .map(|state| {
+                        state
+                            .plugins
+                            .installed_manifests()
+                            .into_iter()
+                            .filter(|plugin| plugin.enabled)
+                            .map(|plugin| plugin.identifier)
+                            .collect::<Vec<_>>()
+                    })
                     .unwrap_or_default();
-                runtime_input.host_tools.extend(crate::capabilities::tools(app, session_id, turn_id, &plugin_ids, false, None));
+                runtime_input.host_tools.extend(crate::capabilities::tools(
+                    app,
+                    session_id,
+                    turn_id,
+                    &plugin_ids,
+                    false,
+                    None,
+                ));
                 runtime_input.host_tools.extend(crate::prompts::tools(app));
             }
             let primary_run_id = runtime_input.runtime_checkpoint.clone().or_else(|| {
@@ -994,24 +1047,26 @@ fn continuation_input(
     ),
     String,
 > {
-    let mut agent_app = session.worker_binding.as_ref().map(|binding| binding.profile.clone())
-        .or_else(|| turn.agent_app_id
-        .and_then(|agent_id| {
-            app_state
-                .agent_apps
-                .iter()
-                .find(|agent| agent.id == agent_id)
-                .cloned()
-        }))
+    let mut agent_app = session
+        .worker_binding
+        .as_ref()
+        .map(|binding| binding.profile.clone())
+        .or_else(|| {
+            turn.agent_app_id.and_then(|agent_id| {
+                app_state
+                    .agent_apps
+                    .iter()
+                    .find(|agent| agent.id == agent_id)
+                    .cloned()
+            })
+        })
         .or_else(|| app_state.find_agent_to_run(session.id, &turn.prompt))
         .ok_or_else(|| "No agent is available to continue this turn.".to_string())?;
     if session.worker_binding.is_none() {
         apply_session_profile(app_state, session, &mut agent_app);
     }
     let spec = AgentSpec::for_chat(&agent_app, session.worker_binding.is_some());
-    let manifests = app_state
-        .plugins
-        .prompt_manifests(&spec.plugin_ids);
+    let manifests = app_state.plugins.prompt_manifests(&spec.plugin_ids);
     let request_images = turn
         .images
         .clone()
@@ -1158,7 +1213,10 @@ pub(crate) fn continue_turn(
             finish_hook: agent_app.on_finish_hook.clone(),
             hooks,
         };
-        (app_state.changed_snapshot(&[plan.session_id], crate::runtime::events::scoped(app)), plan)
+        (
+            app_state.changed_snapshot(&[plan.session_id], crate::runtime::events::scoped(app)),
+            plan,
+        )
     };
 
     emit_snapshot(app, &snapshot, &[plan.session_id])?;

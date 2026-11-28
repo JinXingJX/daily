@@ -85,9 +85,11 @@ impl DailyRuntime {
         let store = Arc::new(AgentStore {
             capability_handlers: Mutex::new(Default::default()),
             worker_catalog: Mutex::new(Default::default()),
-            router_started: Default::default(),
+            worker_dispatcher: Mutex::new(None),
             #[cfg(feature = "native-plugins")]
             native_plugin_runner: Default::default(),
+            observers: Arc::new(Mutex::new(Default::default())),
+            worktree_operations: Arc::new(Mutex::new(())),
             agent_checkpoints: Arc::new(crate::agent_checkpoints::SqliteCheckpointStore::open(
                 &project_root,
             )?),
@@ -114,6 +116,11 @@ impl DailyRuntime {
     }
 
     pub fn shutdown(&self) {
+        if let Ok(mut dispatcher) = self.handle.store.worker_dispatcher.lock() {
+            if let Some(dispatcher) = dispatcher.take() {
+                dispatcher.abort();
+            }
+        }
         #[cfg(feature = "native-plugins")]
         if let Ok(mut runner) = self.handle.store.native_plugin_runner.lock() {
             if let Some(runner) = runner.take() {

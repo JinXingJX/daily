@@ -574,14 +574,26 @@ impl HarnessManager {
             .pending_interactions
             .lock()
             .map_err(|_| "Harness interaction table is unavailable.".to_string())?;
-        guard.insert(event.request_id.clone(), PendingInteraction { event: event.clone(), tx });
+        guard.insert(
+            event.request_id.clone(),
+            PendingInteraction {
+                event: event.clone(),
+                tx,
+            },
+        );
         Ok((event, rx))
     }
 
-    pub(crate) fn interactions(&self, session_id: u64) -> Result<Vec<HarnessInteractionEvent>, String> {
-        let guard = self.pending_interactions.lock()
+    pub(crate) fn interactions(
+        &self,
+        session_id: u64,
+    ) -> Result<Vec<HarnessInteractionEvent>, String> {
+        let guard = self
+            .pending_interactions
+            .lock()
             .map_err(|_| "Harness interaction table is unavailable.".to_string())?;
-        let mut events: Vec<_> = guard.values()
+        let mut events: Vec<_> = guard
+            .values()
             .filter(|pending| pending.event.session_id == session_id)
             .map(|pending| pending.event.clone())
             .collect();
@@ -594,12 +606,20 @@ impl HarnessManager {
         app: &RuntimeContext,
         input: RespondHarnessInteractionInput,
     ) -> Result<Value, String> {
-        let pending = self.pending_interactions.lock()
+        let pending = self
+            .pending_interactions
+            .lock()
             .map_err(|_| "Harness interaction table is unavailable.".to_string())?
             .remove(&input.request_id)
             .ok_or("This permission request is no longer pending.")?;
-        let selected = input.option_id
-            .filter(|id| !input.cancelled && pending.event.options.iter().any(|option| option.option_id == *id));
+        let selected = input.option_id.filter(|id| {
+            !input.cancelled
+                && pending
+                    .event
+                    .options
+                    .iter()
+                    .any(|option| option.option_id == *id)
+        });
         let _ = pending.tx.send(selected);
         emit_resolved(app, pending.event);
         Ok(json!({ "ok": true }))
@@ -617,7 +637,9 @@ impl HarnessManager {
             };
             let ids: Vec<String> = guard
                 .iter()
-                .filter(|(_, item)| item.event.session_id == session_id && item.event.turn_id == turn_id)
+                .filter(|(_, item)| {
+                    item.event.session_id == session_id && item.event.turn_id == turn_id
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             ids.into_iter().filter_map(|id| guard.remove(&id)).collect()
@@ -636,7 +658,6 @@ impl HarnessManager {
         }
     }
 }
-
 
 fn emit_resolved(app: &RuntimeContext, mut event: HarnessInteractionEvent) {
     event.resolved = true;

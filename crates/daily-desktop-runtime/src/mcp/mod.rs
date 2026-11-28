@@ -803,9 +803,17 @@ pub(crate) fn build_tool_list(app: &RuntimeContext, scope: &McpTurnScope) -> Vec
     ];
 
     if scope.router || scope.worker {
-        tools.retain(|tool| !matches!(tool["name"].as_str(), Some(
-            "daily__list_workers" | "daily__invoke_worker" | "daily__search_prompts" | "daily__get_prompt"
-        )));
+        tools.retain(|tool| {
+            !matches!(
+                tool["name"].as_str(),
+                Some(
+                    "daily__list_workers"
+                        | "daily__invoke_worker"
+                        | "daily__search_prompts"
+                        | "daily__get_prompt"
+                )
+            )
+        });
     } else if scope.require_approval_for_writes {
         tools.retain(|tool| tool["name"] != "daily__invoke_worker");
     }
@@ -876,28 +884,46 @@ async fn execute_tool_call(
     {
         return Ok(mcp_tool_err("This MCP turn has ended."));
     }
-    if (scope.router || scope.worker) && !build_tool_list(app, scope).iter().any(|tool| tool["name"] == name) {
+    if (scope.router || scope.worker)
+        && !build_tool_list(app, scope)
+            .iter()
+            .any(|tool| tool["name"] == name)
+    {
         return Ok(mcp_tool_err("Tool is unavailable to this agent."));
     }
     if scope.router {
         if let Some(id) = name.strip_prefix("daily__").filter(|id| {
-            crate::workers::tool_definitions().iter().any(|(known, _, _)| known == id)
+            crate::workers::tool_definitions()
+                .iter()
+                .any(|(known, _, _)| known == id)
         }) {
-            return Ok(match scope.admit(|| crate::workers::call_tool(
-                app, scope.session_id, scope.turn_id, id, arguments,
-            )) {
-                Some(Ok(value)) => mcp_tool_ok(&value),
-                Some(Err(error)) => mcp_tool_err(&error),
-                None => mcp_tool_err("This MCP turn has ended."),
-            });
+            return Ok(
+                match scope.admit(|| {
+                    crate::workers::call_tool(app, scope.session_id, scope.turn_id, id, arguments)
+                }) {
+                    Some(Ok(value)) => mcp_tool_ok(&value),
+                    Some(Err(error)) => mcp_tool_err(&error),
+                    None => mcp_tool_err("This MCP turn has ended."),
+                },
+            );
         }
     }
     match name {
         "daily__ask_user" if scope.worker => {
-            match scope.admit(|| crate::workers::ask_user(&app.store, scope.session_id, scope.turn_id, &arguments, None)) {
+            match scope.admit(|| {
+                crate::workers::ask_user(
+                    &app.store,
+                    scope.session_id,
+                    scope.turn_id,
+                    &arguments,
+                    None,
+                )
+            }) {
                 Some(Ok((id, question))) => {
                     scope.deferred.send_if_modified(|slot| {
-                        if slot.is_some() { return false; }
+                        if slot.is_some() {
+                            return false;
+                        }
                         *slot = Some(DeferredCall {
                             id: id.clone(),
                             title: "Ask the user".into(),
@@ -907,7 +933,9 @@ async fn execute_tool_call(
                         });
                         true
                     });
-                    Ok(mcp_tool_ok(&json!({"status":"waiting_input","questionId":id})))
+                    Ok(mcp_tool_ok(
+                        &json!({"status":"waiting_input","questionId":id}),
+                    ))
                 }
                 Some(Err(error)) => Ok(mcp_tool_err(&error)),
                 None => Ok(mcp_tool_err("This MCP turn has ended.")),
@@ -917,7 +945,11 @@ async fn execute_tool_call(
             let result = if name == "daily__list_skills" {
                 crate::skills::catalog(&app.store, &scope.allowed_plugin_ids)
             } else {
-                crate::skills::get(&app.store, &scope.allowed_plugin_ids, arguments["id"].as_str().unwrap_or_default())
+                crate::skills::get(
+                    &app.store,
+                    &scope.allowed_plugin_ids,
+                    arguments["id"].as_str().unwrap_or_default(),
+                )
             };
             Ok(match result {
                 Ok(value) => mcp_tool_ok(&value),

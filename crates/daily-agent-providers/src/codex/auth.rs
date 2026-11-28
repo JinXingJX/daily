@@ -273,7 +273,10 @@ pub(super) async fn refresh_codex_auth(
         if let Some(account_id) = account_id.as_deref() {
             tokens.insert("account_id".into(), Value::String(account_id.to_string()));
         }
-        document.insert("last_refresh".into(), Value::String(format_rfc3339_utc_now()));
+        document.insert(
+            "last_refresh".into(),
+            Value::String(format_rfc3339_utc_now()),
+        );
     }
 
     persist_codex_auth(&auth.path, &auth.document)?;
@@ -325,7 +328,10 @@ pub(super) fn refresh_token_endpoint(oauth_issuer: Option<&str>) -> String {
             return value.to_string();
         }
     }
-    if let Some(issuer) = oauth_issuer.map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(issuer) = oauth_issuer
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         if issuer.starts_with("https://") || issuer.starts_with("http://") {
             return format!("{}/oauth/token", issuer.trim_end_matches('/'));
         }

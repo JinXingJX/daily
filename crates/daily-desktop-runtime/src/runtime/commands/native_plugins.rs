@@ -292,7 +292,7 @@ mod enabled {
                 };
                 let app = RuntimeContext::new(store.clone(), emit.clone());
                 let manifests = match store.state.lock() {
-                    Ok(state) => state.plugins.snapshot().installed,
+                    Ok(state) => state.plugins.installed_manifests(),
                     Err(_) => continue,
                 };
                 let mut enabled = HashSet::new();

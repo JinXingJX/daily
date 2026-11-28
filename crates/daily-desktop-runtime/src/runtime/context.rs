@@ -16,11 +16,13 @@ pub struct RuntimeContext {
 
 impl RuntimeContext {
     pub(crate) fn new(store: Arc<AgentStore>, emit_event: Arc<EventCallback>) -> Self {
+        let observers = store.observers.clone();
+        let worktree_operations = store.worktree_operations.clone();
         Self {
             store,
             emit_event,
-            observers: Default::default(),
-            worktree_operations: Default::default(),
+            observers,
+            worktree_operations,
         }
     }
 

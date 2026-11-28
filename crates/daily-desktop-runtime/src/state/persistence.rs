@@ -156,7 +156,10 @@ pub(crate) fn validate_and_normalize_loaded_workspace(
             return Err("Workspace project ids must be unique non-empty values.".into());
         }
         if project.path.trim().is_empty() {
-            return Err(format!("Project {} is missing a directory path.", project.id));
+            return Err(format!(
+                "Project {} is missing a directory path.",
+                project.id
+            ));
         }
         validate_name(&project.name, "Project name")?;
         if let Some(num) = project
@@ -288,11 +291,22 @@ pub(crate) fn validate_and_normalize_loaded_workspace(
         )?;
         file.next_session_id = next_available_id(
             file.next_session_id,
-            session_ids.iter().chain(&file.worker_session_ids).copied().max(),
+            session_ids
+                .iter()
+                .chain(&file.worker_session_ids)
+                .copied()
+                .max(),
         )?;
-        let workers = file.worker_session_ids.iter().copied().collect::<BTreeSet<_>>();
-        if workers.len() != file.worker_session_ids.len() || workers.len() > MAX_WORKSPACE_NODES
-            || workers.contains(&0) || !session_ids.is_disjoint(&workers) {
+        let workers = file
+            .worker_session_ids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        if workers.len() != file.worker_session_ids.len()
+            || workers.len() > MAX_WORKSPACE_NODES
+            || workers.contains(&0)
+            || !session_ids.is_disjoint(&workers)
+        {
             return Err("Workspace contains invalid Worker session references.".into());
         }
     }
@@ -596,9 +610,11 @@ impl AppState {
             let raw = read_limited_utf8(&path, MAX_STATE_FILE_BYTES, "Worker session state")?;
             let mut session: ChatSessionState = serde_json::from_str(&raw)
                 .map_err(|error| format!("Failed to parse Worker session {id}: {error}"))?;
-            if session.id != *id || session.worker_binding.as_ref().is_none_or(|binding| {
-                binding.thread_id.is_empty() || !threads.insert(binding.thread_id.clone())
-            }) {
+            if session.id != *id
+                || session.worker_binding.as_ref().is_none_or(|binding| {
+                    binding.thread_id.is_empty() || !threads.insert(binding.thread_id.clone())
+                })
+            {
                 return Err(format!("Invalid Worker session {id}."));
             }
             sanitize_loaded_session(&mut session)?;
@@ -658,8 +674,12 @@ impl AppState {
             root_id: self.root_id,
             active_session_id: self.active_session_id,
             nodes: self.nodes.clone(),
-            worker_session_ids: self.sessions.iter().filter(|session| session.worker_binding.is_some())
-                .map(|session| session.id).collect(),
+            worker_session_ids: self
+                .sessions
+                .iter()
+                .filter(|session| session.worker_binding.is_some())
+                .map(|session| session.id)
+                .collect(),
             projects: self.projects.clone(),
             agent_apps: self.agent_apps.clone(),
             next_node_id: self.next_node_id,
@@ -845,8 +865,7 @@ impl AppState {
                         &auth_config.default_model,
                     );
                 } else {
-                    agent.model =
-                        normalize_provider_model(auth_config.provider_kind, &agent.model);
+                    agent.model = normalize_provider_model(auth_config.provider_kind, &agent.model);
                 }
             }
         }

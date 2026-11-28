@@ -778,7 +778,13 @@ pub struct RunSessionTurnInput {
     #[serde(default)]
     pub images: Vec<TurnImageInput>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional, type = "{ pluginId: string; kind: string; id: string } | null"))]
+    #[cfg_attr(
+        feature = "ts",
+        ts(
+            optional,
+            type = "{ pluginId: string; kind: string; id: string } | null"
+        )
+    )]
     pub(crate) object: Option<crate::capabilities::ObjectRef>,
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]

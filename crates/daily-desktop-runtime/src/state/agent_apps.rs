@@ -499,11 +499,14 @@ impl AppState {
             // Reset external ACP session binding when switching harnesses.
             session.external_harness_id = None;
             session.external_session_id = None;
-            session.permission_mode = Some(input.permission_mode.unwrap_or(harness.permission_mode));
+            session.permission_mode =
+                Some(input.permission_mode.unwrap_or(harness.permission_mode));
             if harness.kind.is_acp() {
                 session.auth_config_id = None;
-                session.model = requested_model
-                    .or_else(|| (!harness.default_model.trim().is_empty()).then(|| harness.default_model.clone()));
+                session.model = requested_model.or_else(|| {
+                    (!harness.default_model.trim().is_empty())
+                        .then(|| harness.default_model.clone())
+                });
                 session.thought_level = match requested_thought {
                     Some(level) => (!level.is_empty()).then_some(level),
                     None => harness.default_thought_level.clone(),

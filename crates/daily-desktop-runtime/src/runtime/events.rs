@@ -267,3 +267,41 @@ where
     emit_snapshot(app, &snapshot, &changed)?;
     Ok(snapshot)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::DailyRuntime;
+    use std::sync::Mutex;
+
+    #[test]
+    fn background_runtime_context_shares_scoped_observers() {
+        let emitted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = emitted.clone();
+        let runtime = DailyRuntime::test_runtime();
+        let store = runtime.handle.store.clone();
+        let primary = RuntimeContext::new(
+            store.clone(),
+            Arc::new(move |event, _| {
+                sink.lock().unwrap().push(event.to_string());
+                Ok(())
+            }),
+        );
+        observe(
+            &primary,
+            ObserveState {
+                id: 1,
+                session_id: None,
+            },
+        )
+        .unwrap();
+
+        let background = RuntimeContext::new(store.clone(), primary.emit_event.clone());
+        assert!(scoped(&background));
+        let snapshot = workspace_snapshot(&store).unwrap();
+        emit_snapshot(&background, &snapshot, &[]).unwrap();
+
+        let events = emitted.lock().unwrap();
+        assert_eq!(events.as_slice(), &["workspace://state"]);
+    }
+}

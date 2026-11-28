@@ -476,7 +476,11 @@ where
     let mut cancelling = false;
     let mut timed_out = false;
     let mut ignore_event = |_| Ok(());
-    let mut deferred = active.bridge.registration.as_ref().map(|item| item.scope.deferred.subscribe());
+    let mut deferred = active
+        .bridge
+        .registration
+        .as_ref()
+        .map(|item| item.scope.deferred.subscribe());
     let deferred_call = async {
         if let Some(receiver) = deferred.as_mut() {
             if let Ok(value) = receiver.wait_for(Option::is_some).await {
@@ -606,7 +610,9 @@ where
         final_text
     };
     if plan.harness.kind == HarnessKind::AntigravityAcp
-        && final_text.trim().starts_with("⚠ FAILED_PRECONDITION (code ")
+        && final_text
+            .trim()
+            .starts_with("⚠ FAILED_PRECONDITION (code ")
     {
         return Err(final_text.trim().to_owned());
     }
@@ -630,7 +636,10 @@ where
     Ok(DriveTurnResult::Completed)
 }
 
-async fn apply_requested_configuration(active: &mut AcpSession, plan: &AcpTurnPlan) -> Result<(), String> {
+async fn apply_requested_configuration(
+    active: &mut AcpSession,
+    plan: &AcpTurnPlan,
+) -> Result<(), String> {
     // 3. Apply requested model & thought level if supported.
     let requested_model = if !plan.model.trim().is_empty() {
         plan.model.trim().to_string()
@@ -669,12 +678,21 @@ async fn apply_requested_configuration(active: &mut AcpSession, plan: &AcpTurnPl
         match applied {
             Ok(value) => {
                 let catalog = parse_session_models(&value);
-                if let Some(model) = catalog.default_model.filter(|model| model != &requested_model) {
-                    return Err(format!("ACP kept model '{model}' after requesting '{requested_model}'."));
+                if let Some(model) = catalog
+                    .default_model
+                    .filter(|model| model != &requested_model)
+                {
+                    return Err(format!(
+                        "ACP kept model '{model}' after requesting '{requested_model}'."
+                    ));
                 }
                 active.current_model = Some(requested_model.clone());
             }
-            Err(error) => return Err(format!("ACP could not select model '{requested_model}': {error}")),
+            Err(error) => {
+                return Err(format!(
+                    "ACP could not select model '{requested_model}': {error}"
+                ))
+            }
         }
     }
 
@@ -713,17 +731,15 @@ async fn open_acp_session(
     let binary = resolve_executable(&plan.harness.command)
         .ok_or_else(|| missing_binary_hint(&plan.harness))?;
     let mut args = plan.harness.args.clone();
-    if plan.harness.kind == HarnessKind::AntigravityAcp && plan.harness.expose_mcp
+    if plan.harness.kind == HarnessKind::AntigravityAcp
+        && plan.harness.expose_mcp
         && !args.iter().any(|arg| arg == "--process-per-session")
-        && (plan.router || plan.worker) {
+        && (plan.router || plan.worker)
+    {
         args.push("--process-per-session".into());
     }
-    let (client, mut incoming_rx, mut notif_rx) = AcpClient::spawn(
-        &binary,
-        &args,
-        &plan.workspace_root,
-        &plan.harness.env,
-    )?;
+    let (client, mut incoming_rx, mut notif_rx) =
+        AcpClient::spawn(&binary, &args, &plan.workspace_root, &plan.harness.env)?;
     let (protocol, init_result) =
         initialize(&client, plan.harness.kind)
             .await
@@ -763,10 +779,11 @@ async fn open_acp_session(
                 .collect(),
             plan.active_object.clone(),
             plan.workspace_root.clone(),
-            plan.worker || matches!(
-                plan.permission_mode,
-                HarnessPermissionMode::Supervised | HarnessPermissionMode::AutoAcceptEdits
-            ),
+            plan.worker
+                || matches!(
+                    plan.permission_mode,
+                    HarnessPermissionMode::Supervised | HarnessPermissionMode::AutoAcceptEdits
+                ),
             closed,
         );
         scope.router = plan.router;
@@ -803,8 +820,13 @@ async fn open_acp_session(
         bridge.registration = Some(registration);
     }
     if plan.router || plan.worker {
-        let version = match protocol { AcpProtocol::V1 => 1, AcpProtocol::V2 => 2 };
-        let transport = mcp_servers.first().map_or("disabled", |server| server["type"].as_str().unwrap_or("stdio"));
+        let version = match protocol {
+            AcpProtocol::V1 => 1,
+            AcpProtocol::V2 => 2,
+        };
+        let transport = mcp_servers.first().map_or("disabled", |server| {
+            server["type"].as_str().unwrap_or("stdio")
+        });
         let _ = app.emit("harness://run", json!({
             "sessionId":plan.session_id, "turnId":plan.turn_id, "harnessId":plan.harness.id,
             "role":if plan.router { "router" } else { "worker" }, "protocol":version, "mcpTransport":transport,
@@ -1239,7 +1261,8 @@ fn handle_permission_request(
             raw["ToolName"].as_str()
         } else if plan.harness.kind == HarnessKind::AntigravityAcp {
             // agy reports MCP permission requests by server-prefixed tool title.
-            tool_call["title"].as_str()
+            tool_call["title"]
+                .as_str()
                 .and_then(|title| title.strip_prefix("Run mcp_daily_"))
                 .map(|name| name.trim_end_matches('?'))
         } else {
@@ -1279,17 +1302,21 @@ fn handle_permission_request(
     }
 
     // Supervised mode: surface permission prompt in Daily chat UI via `harness://interaction`.
-    let Ok((event_payload, rx)) = app.store.harnesses.register_interaction(HarnessInteractionEvent {
-        request_id: String::new(),
-        session_id: plan.session_id,
-        turn_id: plan.turn_id,
-        harness_id: plan.harness.id.clone(),
-        title,
-        tool_name: (!kind.is_empty()).then_some(kind),
-        raw_input,
-        options,
-        resolved: false,
-    }) else {
+    let Ok((event_payload, rx)) =
+        app.store
+            .harnesses
+            .register_interaction(HarnessInteractionEvent {
+                request_id: String::new(),
+                session_id: plan.session_id,
+                turn_id: plan.turn_id,
+                harness_id: plan.harness.id.clone(),
+                title,
+                tool_name: (!kind.is_empty()).then_some(kind),
+                raw_input,
+                options,
+                resolved: false,
+            })
+    else {
         let _ = client.send_response(req.id, json!({ "outcome": { "outcome": "cancelled" } }));
         return;
     };

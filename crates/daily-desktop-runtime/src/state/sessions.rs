@@ -224,7 +224,10 @@ impl AppState {
                 }
             }
         }
-        if self.session(session_id).is_some_and(|session| session.worker_binding.is_none()) {
+        if self
+            .session(session_id)
+            .is_some_and(|session| session.worker_binding.is_none())
+        {
             self.active_session_id = Some(session_id);
         }
         self.runtime_status = "Turn queued".into();
@@ -327,7 +330,10 @@ impl AppState {
             .retain(|entry| entry.turn_id != turn_id || !matches!(entry.kind, MemoryKind::Error));
         session.running_turn_id = Some(turn_id);
         session.updated_at = unix_timestamp();
-        if self.session(session_id).is_some_and(|session| session.worker_binding.is_none()) {
+        if self
+            .session(session_id)
+            .is_some_and(|session| session.worker_binding.is_none())
+        {
             self.active_session_id = Some(session_id);
         }
         self.runtime_status = "Continuing turn".into();

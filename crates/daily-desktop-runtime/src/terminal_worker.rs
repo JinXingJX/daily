@@ -119,14 +119,12 @@ struct TerminalObservationId {
 
 fn project_path(root: &Path, project_id: &str) -> Result<String, String> {
     let path = resolve_sandboxed_path(root, ".daily/workspace.json")?;
-    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    if file.metadata().map_err(|error| error.to_string())?.len()
-        > crate::state::MAX_STATE_FILE_BYTES as u64
-    {
-        return Err("Workspace state is too large.".into());
-    }
-    let workspace: WorkspaceFile = serde_json::from_reader(std::io::BufReader::new(file))
-        .map_err(|error| error.to_string())?;
+    let raw = crate::fs_utils::read_limited_utf8(
+        &path,
+        crate::state::MAX_STATE_FILE_BYTES,
+        "workspace state",
+    )?;
+    let workspace: WorkspaceFile = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
     workspace
         .projects
         .into_iter()

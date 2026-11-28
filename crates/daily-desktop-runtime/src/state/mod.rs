@@ -136,6 +136,7 @@ impl AppState {
                 node
             })
             .collect();
+        let plugins = self.plugins.snapshot();
         AppSnapshot {
             revision: self.revision,
             workspace: WorkspaceView {
@@ -149,8 +150,8 @@ impl AppState {
                 .filter(|_| include_session)
                 .and_then(|id| self.session_view(id)),
             agent_apps: self.agent_apps.clone(),
-            plugin_manifests: self.plugins.installed_manifests(),
-            plugins: self.plugins.snapshot(),
+            plugin_manifests: plugins.installed.clone(),
+            plugins,
             settings: self.settings.clone(),
             runtime: self.runtime_view(),
         }
@@ -211,9 +212,13 @@ impl AppState {
         }
         let is_worker = |session: &ChatSessionState| session.worker_binding.is_some();
         let worker = self.session(session_id).is_some_and(is_worker);
-        if self.sessions.iter().filter(|session| {
-            session.running_turn_id.is_some() && is_worker(session) == worker
-        }).count() >= crate::limits::MAX_CONCURRENT_TURNS {
+        if self
+            .sessions
+            .iter()
+            .filter(|session| session.running_turn_id.is_some() && is_worker(session) == worker)
+            .count()
+            >= crate::limits::MAX_CONCURRENT_TURNS
+        {
             return Err(format!(
                 "At most {} sessions can run at once. Wait for one to finish.",
                 crate::limits::MAX_CONCURRENT_TURNS

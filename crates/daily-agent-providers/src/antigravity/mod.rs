@@ -1394,6 +1394,8 @@ mod tests {
         non_gemini_msg.provider = "anthropic".into();
         non_gemini_msg.provider_items = result.provider_items;
         let not_replayed = contents(&[non_gemini_msg], &[]);
-        assert!(not_replayed[0]["parts"][0].get("thoughtSignature").is_none());
+        assert!(not_replayed[0]["parts"][0]
+            .get("thoughtSignature")
+            .is_none());
     }
 }

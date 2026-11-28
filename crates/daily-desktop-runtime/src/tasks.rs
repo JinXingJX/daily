@@ -161,9 +161,6 @@ impl TaskStore {
              CREATE INDEX IF NOT EXISTS capability_session ON capability_calls(session, turn);
              CREATE TABLE IF NOT EXISTS capability_focus (
                session INTEGER PRIMARY KEY, object TEXT NOT NULL, after_turn INTEGER NOT NULL, updated INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS capability_grants (
-               session INTEGER NOT NULL, turn INTEGER NOT NULL, owner TEXT NOT NULL,
-               tool TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(session,turn,owner,tool,target));
              CREATE TABLE IF NOT EXISTS tasks (
                id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, request_key TEXT NOT NULL,
                data TEXT NOT NULL, summary TEXT NOT NULL, UNIQUE(plugin_id, request_key));
@@ -252,17 +249,26 @@ impl TaskStore {
         &self,
         action: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
-        let result = {
+        self.transaction_with_notify(|db| Ok((action(db)?, true)))
+    }
+
+    fn transaction_with_notify<T>(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<(T, bool), String>,
+    ) -> Result<T, String> {
+        let (result, changed) = {
             let mut connection = self
                 .conn
                 .lock()
                 .map_err(|_| "Task storage is unavailable.")?;
             let tx = connection.transaction().map_err(err)?;
-            let result = action(&tx)?;
+            let (result, changed) = action(&tx)?;
             tx.commit().map_err(err)?;
-            result
+            (result, changed)
         };
-        self.notify.notify_waiters();
+        if changed {
+            self.notify.notify_waiters();
+        }
         Ok(result)
     }
 
@@ -314,23 +320,24 @@ impl TaskStore {
     }
 
     pub(crate) fn has_active(&self) -> Result<bool, String> {
-        self.transaction(|db| {
-            expire(db)?;
-            db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE json_extract(summary,'$.status') IN ('queued','running','cancelling','waiting_input'))",[],|row|row.get(0)).map_err(err)
+        self.transaction_with_notify(|db| {
+            let expired = expire(db)?;
+            let active = db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE json_extract(summary,'$.status') IN ('queued','running','cancelling','waiting_input'))",[],|row|row.get(0)).map_err(err)?;
+            Ok((active, expired))
         })
     }
 
     pub(crate) fn workspace_tasks(&self) -> Result<Value, String> {
-        self.transaction(|db| {
-            expire(db)?;
+        self.transaction_with_notify(|db| {
+            let expired = expire(db)?;
             let tasks = snapshot_list(list(db, None, None, None)?.into_iter());
-            Ok(json!({"tasks":tasks}))
+            Ok((json!({"tasks":tasks}), expired))
         })
     }
 
     pub(crate) fn workspace_task(&self, payload: Value) -> Result<Value, String> {
         let id = field(&payload, "taskId")?;
-        let plugin = self.transaction(|db| {
+        let plugin = self.query(|db| {
             db.query_row("SELECT plugin_id FROM tasks WHERE id=?", [id], |row| {
                 row.get::<_, String>(0)
             })
@@ -396,7 +403,10 @@ pub(crate) fn handle_rpc(
             }
             let now = unix_timestamp();
             let mut task = Task {
-                capability_tool: (kind == "daily.capability").then(|| input["toolId"].as_str()).flatten().map(str::to_owned),
+                capability_tool: (kind == "daily.capability")
+                    .then(|| input["toolId"].as_str())
+                    .flatten()
+                    .map(str::to_owned),
                 worker_role: payload
                     .pointer("/worker/role")
                     .or_else(|| input.get("role"))
@@ -510,10 +520,17 @@ pub(crate) fn handle_rpc(
                 {
                     continue;
                 }
-                let managed = task.kind == crate::workers::AGENT_KIND && task.plugin_id == crate::workers::CUSTOM;
-                let available = active.iter().filter(|current| {
-                    (current.kind == crate::workers::AGENT_KIND && current.plugin_id == crate::workers::CUSTOM) == managed
-                }).count() < MAX_ACTIVE;
+                let managed = task.kind == crate::workers::AGENT_KIND
+                    && task.plugin_id == crate::workers::CUSTOM;
+                let available = active
+                    .iter()
+                    .filter(|current| {
+                        (current.kind == crate::workers::AGENT_KIND
+                            && current.plugin_id == crate::workers::CUSTOM)
+                            == managed
+                    })
+                    .count()
+                    < MAX_ACTIVE;
                 if !available {
                     continue;
                 }
@@ -524,7 +541,7 @@ pub(crate) fn handle_rpc(
                 task = load(db, plugin, &task.id)?;
                 task.status = "running".into();
                 task.attempt += 1;
-                task.lease_token = Some(format!("lease-{}", unique_stamp()));
+                task.lease_token = Some(format!("lease-{}", crate::util::random_hex(16)));
                 task.lease_until = unix_timestamp() + LEASE_SECONDS;
                 save(db, &mut task)?;
                 return Ok(
@@ -549,7 +566,8 @@ pub(crate) fn handle_rpc(
                 }
                 "tasks.retry" | "tasks.resume" | "tasks.resume_worker" => {
                     let valid = if method == "tasks.resume_worker" {
-                        plugin == crate::workers::CUSTOM && task.kind == crate::workers::AGENT_KIND
+                        plugin == crate::workers::CUSTOM
+                            && task.kind == crate::workers::AGENT_KIND
                             && matches!(task.status.as_str(), "waiting_input" | "interrupted")
                     } else if method == "tasks.resume" {
                         task.status == "waiting_input"
@@ -755,7 +773,8 @@ fn snapshot_list(tasks: impl Iterator<Item = Task>) -> Vec<Value> {
     values
 }
 
-fn expire(db: &Connection) -> Result<(), String> {
+fn expire(db: &Connection) -> Result<bool, String> {
+    let mut expired = false;
     for mut task in running(db)? {
         if matches!(task.status.as_str(), "running" | "cancelling")
             && task.lease_until <= unix_timestamp()
@@ -770,9 +789,10 @@ fn expire(db: &Connection) -> Result<(), String> {
             task.error = Some("Task worker stopped; continue from the saved checkpoint.".into());
             task.lease_token = None;
             save(db, &mut task)?;
+            expired = true;
         }
     }
-    Ok(())
+    Ok(expired)
 }
 
 #[cfg(test)]
@@ -817,8 +837,15 @@ mod tests {
                 }))
                 .unwrap();
         }
-        let claim_worker = || store.rpc(crate::workers::CUSTOM, "tasks.claim",
-            json!({"kinds":[crate::workers::AGENT_KIND]})).unwrap();
+        let claim_worker = || {
+            store
+                .rpc(
+                    crate::workers::CUSTOM,
+                    "tasks.claim",
+                    json!({"kinds":[crate::workers::AGENT_KIND]}),
+                )
+                .unwrap()
+        };
         let workers = (0..MAX_ACTIVE).map(|_| claim_worker()).collect::<Vec<_>>();
         assert!(workers.iter().all(|worker| !worker.is_null()));
         assert!(claim_worker().is_null());
@@ -826,7 +853,9 @@ mod tests {
         assert_eq!(claim(&store)["task"]["id"], job["id"]);
         let mut completion = auth(&workers[0]);
         completion["status"] = json!("waiting_input");
-        store.rpc(crate::workers::CUSTOM, "tasks.finish", completion).unwrap();
+        store
+            .rpc(crate::workers::CUSTOM, "tasks.finish", completion)
+            .unwrap();
         assert!(!claim_worker().is_null());
     }
 

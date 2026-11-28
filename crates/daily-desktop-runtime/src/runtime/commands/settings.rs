@@ -287,7 +287,9 @@ mod tests {
         agy.default_model = "gemini-pro".into();
         let initial = save_harness_config(
             runtime.project_root(),
-            SaveHarnessConfigInput { config: agy.clone() },
+            SaveHarnessConfigInput {
+                config: agy.clone(),
+            },
         )
         .unwrap();
         apply_loaded_settings(&runtime.handle, runtime.store(), initial).unwrap();
@@ -336,7 +338,10 @@ mod tests {
         let before = std::fs::read_to_string(home.settings_path()).unwrap();
         let unchanged = apply_probe_to_harness(runtime.project_root(), &agy.id, &status).unwrap();
         assert!(unchanged.is_none());
-        assert_eq!(std::fs::read_to_string(home.settings_path()).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(home.settings_path()).unwrap(),
+            before
+        );
 
         // 4. Removed default falls back to probed default.
         let next_status = HarnessStatusView {

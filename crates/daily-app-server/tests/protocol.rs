@@ -4,11 +4,13 @@ use daily_app_protocol::{
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 const DEADLINE: Duration = Duration::from_secs(30);
+static NEXT_WORKSPACE: AtomicUsize = AtomicUsize::new(0);
 
 struct Workspace(PathBuf);
 
@@ -18,8 +20,9 @@ impl Workspace {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let seq = NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "Daily test 中文 {}-{timestamp}",
+            "Daily test 中文 {}-{timestamp}-{seq}",
             std::process::id()
         ));
         std::fs::create_dir(&root).unwrap();

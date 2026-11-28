@@ -258,7 +258,7 @@ pub(crate) fn verify_claim(store: &AgentStore, owner: &str, claim: &Value) -> Re
     let task = claim["task"]["id"]
         .as_str()
         .ok_or("The capability task is missing.")?;
-    let payload: String = store.tasks.transaction(|db| {
+    let payload: String = store.tasks.query(|db| {
         db.query_row(
             "SELECT payload FROM capability_calls WHERE id=? AND owner=? AND task=?",
             params![id, owner, task],
@@ -542,7 +542,7 @@ pub(crate) fn runs(store: &AgentStore, input: Value) -> Result<Value, String> {
             plugin.enabled.then_some((plugin.identifier, view.id))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
-    store.tasks.transaction(|db| {
+    store.tasks.query(|db| {
         let mut query = db.prepare(
             "SELECT c.id,CASE WHEN c.session=?1 THEN c.turn ELSE COALESCE(m.origin_turn,0) END,c.owner,c.payload,c.status,t.summary,c.session!=?1 FROM capability_calls c
              LEFT JOIN tasks t ON c.task=t.id
@@ -820,11 +820,13 @@ pub(crate) async fn await_mcp_call_result(
 
         if scope.worker && (status == "approval" || task_status == "waiting_input") {
             scope.deferred.send_if_modified(|slot| {
-                if slot.is_some() { return false; }
+                if slot.is_some() {
+                    return false;
+                }
                 *slot = Some(crate::mcp::DeferredCall {
                     id: call_id.to_owned(),
                     title: call.tool.title.clone(),
-                    tool_id: mcp_tool_name(&owner,&call.tool.id),
+                    tool_id: mcp_tool_name(&owner, &call.tool.id),
                     input: call.input.clone(),
                     message: "Waiting for a plugin tool decision.".into(),
                 });
@@ -931,7 +933,7 @@ pub(crate) fn get_task_status(
         .map_err(err)?
         .plugins
         .prompt_manifests(allowed_plugins);
-    store.tasks.transaction(|db| {
+    store.tasks.query(|db| {
         let owner: Option<String> = db
             .query_row(
                 "SELECT t.plugin_id FROM tasks t WHERE t.id=?1 AND (
@@ -957,7 +959,7 @@ pub(crate) fn get_task_status(
 }
 
 pub(crate) fn deliver(app: &RuntimeContext) -> Result<(), String> {
-    let results = app.store.tasks.transaction(|db| {
+    let results = app.store.tasks.query(|db| {
         let mut query = db.prepare(
             "SELECT c.id,c.session,c.turn,c.owner,c.payload,c.status,c.task,COALESCE(json_extract(t.summary,'$.status'),'')
              FROM capability_calls c LEFT JOIN tasks t ON c.task=t.id
@@ -976,8 +978,14 @@ pub(crate) fn deliver(app: &RuntimeContext) -> Result<(), String> {
             }
             continue;
         }
-        if id.starts_with("mcp-worker-") && app.store.turn_tasks.lock().map_err(err)?
-            .contains_key(&(session as u64)) {
+        if id.starts_with("mcp-worker-")
+            && app
+                .store
+                .turn_tasks
+                .lock()
+                .map_err(err)?
+                .contains_key(&(session as u64))
+        {
             // Wait until the previous ACP child and its permission handles are closed.
             continue;
         }
@@ -1072,7 +1080,7 @@ fn mark_delivered(store: &AgentStore, id: &str) -> Result<(), String> {
 }
 
 pub(crate) fn last_object(store: &AgentStore, session: u64) -> Option<ObjectRef> {
-    store.tasks.transaction(|db| {
+    store.tasks.query(|db| {
         let focus: Option<(String, i64)> = db.query_row(
             "SELECT object,after_turn FROM capability_focus WHERE session=?", [session as i64], |r| Ok((r.get(0)?,r.get(1)?))
         ).optional().map_err(err)?;
@@ -1137,7 +1145,7 @@ pub(crate) fn set_focus(app: &RuntimeContext, input: Value) -> Result<Value, Str
 
 pub(crate) fn conversation(store: &AgentStore, input: Value) -> Result<Value, String> {
     let object = validated_ref(store, &input["object"])?;
-    let sessions = store.tasks.transaction(|db| {
+    let sessions = store.tasks.query(|db| {
         let mut statement = db.prepare("SELECT session FROM (
             SELECT session,updated AS touched FROM capability_focus WHERE object=?
             UNION ALL SELECT c.session,json_extract(t.summary,'$.updatedAt') FROM capability_calls c JOIN tasks t ON c.task=t.id

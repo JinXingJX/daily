@@ -271,7 +271,10 @@ fn worker_transcript_reloads_without_becoming_a_workspace_node() {
     let settings = crate::settings::default_settings(&root).unwrap();
     let loaded = AppState::seeded(&root, settings.agent, settings.model, settings.view).unwrap();
     let worker = loaded.session(id).unwrap();
-    assert_eq!(worker.worker_binding.as_ref().unwrap().thread_id, "worker-thread");
+    assert_eq!(
+        worker.worker_binding.as_ref().unwrap().thread_id,
+        "worker-thread"
+    );
     assert!(loaded.nodes.iter().all(|node| node.session_id != Some(id)));
     assert_eq!(loaded.active_session_id, Some(first));
 }
@@ -478,7 +481,11 @@ fn local_projects_and_scoped_sessions_lifecycle() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        state.session(plugin_session_id).unwrap().plugin_id.as_deref(),
+        state
+            .session(plugin_session_id)
+            .unwrap()
+            .plugin_id
+            .as_deref(),
         Some("daily.writer")
     );
     assert_eq!(state.session_project_root(plugin_session_id), None);

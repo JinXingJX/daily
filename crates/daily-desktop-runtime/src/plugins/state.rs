@@ -18,9 +18,19 @@ use crate::plugins::types::{
 use crate::util::unix_timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
+
+#[derive(Clone)]
+struct CachedDevManifest {
+    dev_url: Option<String>,
+    modified_nanos: u128,
+    file_len: u64,
+    result: Result<PluginManifestView, String>,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -30,6 +40,8 @@ pub struct PluginState {
     pub settings: BTreeMap<String, Value>,
     pub dev_plugins: Vec<LocalDevPluginRef>,
     pub runtime_errors: Vec<PluginRuntimeError>,
+    #[serde(skip)]
+    dev_manifest_cache: Arc<Mutex<HashMap<String, CachedDevManifest>>>,
 }
 
 impl Default for PluginState {
@@ -40,6 +52,7 @@ impl Default for PluginState {
             settings: BTreeMap::new(),
             dev_plugins: Vec::new(),
             runtime_errors: Vec::new(),
+            dev_manifest_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         state.ensure_builtin_plugins(true);
         state
@@ -82,8 +95,24 @@ impl PluginState {
     }
 
     pub fn snapshot(&self) -> PluginSnapshot {
+        let installed = self.installed_manifests();
+        let event_view_parsers = installed
+            .iter()
+            .filter(|manifest| manifest.enabled)
+            .flat_map(|manifest| {
+                manifest
+                    .contributes
+                    .event_view_parsers
+                    .iter()
+                    .cloned()
+                    .map(|parser| PluginEventViewParserRegistration {
+                        plugin_id: manifest.identifier.clone(),
+                        parser,
+                    })
+            })
+            .collect();
         PluginSnapshot {
-            installed: self.installed_manifests(),
+            installed,
             enabled: self.enabled_plugin_ids.clone(),
             marketplace: marketplace_registry()
                 .into_iter()
@@ -101,11 +130,7 @@ impl PluginState {
                 })
                 .collect(),
             runtime_errors: self.runtime_errors.clone(),
-            event_view_parsers: self
-                .event_view_parsers(&self.enabled_plugin_ids)
-                .into_iter()
-                .map(|(plugin_id, parser)| PluginEventViewParserRegistration { plugin_id, parser })
-                .collect(),
+            event_view_parsers,
         }
     }
 
@@ -136,15 +161,41 @@ impl PluginState {
     }
 
     pub fn prompt_manifests(&self, mounted_plugin_ids: &[String]) -> Vec<PluginManifestView> {
+        if mounted_plugin_ids.is_empty() {
+            return Vec::new();
+        }
         let mounted = mounted_plugin_ids
             .iter()
             .map(|plugin_id| canonical_plugin_id(plugin_id))
+            .filter(|plugin_id| self.is_installed(plugin_id) && self.is_enabled(plugin_id))
             .collect::<BTreeSet<_>>();
+        if mounted.is_empty() {
+            return Vec::new();
+        }
 
-        self.installed_manifests()
+        let mut manifests = known_plugin_ids()
             .into_iter()
-            .filter(|manifest| manifest.enabled && mounted.contains(&manifest.identifier))
-            .collect()
+            .filter(|plugin_id| mounted.contains(*plugin_id))
+            .map(|plugin_id| self.decorate_manifest(base_manifest(plugin_id)))
+            .collect::<Vec<_>>();
+
+        for dev_plugin in &self.dev_plugins {
+            let plugin_id = canonical_plugin_id(&dev_plugin.plugin_id);
+            if is_builtin_plugin(&plugin_id) || !mounted.contains(&plugin_id) {
+                continue;
+            }
+            match self.load_dev_manifest(dev_plugin) {
+                Ok(manifest) => manifests.push(self.decorate_manifest(manifest)),
+                Err(error) => manifests.push(self.decorate_manifest(runtime_error_manifest(
+                    &plugin_id,
+                    &dev_plugin.manifest_path,
+                    error,
+                ))),
+            }
+        }
+
+        manifests.sort_by(|left, right| left.name.cmp(&right.name));
+        manifests
     }
 
     pub fn event_view_parsers(
@@ -355,7 +406,41 @@ impl PluginState {
         if !path.is_absolute() {
             return Err("Local plugin manifest path must be absolute.".into());
         }
-        read_dev_manifest(path, dev_plugin.dev_url.as_deref())
+        let stamp = fs::metadata(path).ok().map(|meta| {
+            let modified_nanos = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (modified_nanos, meta.len())
+        });
+        if let Some((modified_nanos, file_len)) = stamp {
+            if let Ok(cache) = self.dev_manifest_cache.lock() {
+                if let Some(entry) = cache.get(&dev_plugin.manifest_path) {
+                    if entry.dev_url == dev_plugin.dev_url
+                        && entry.modified_nanos == modified_nanos
+                        && entry.file_len == file_len
+                    {
+                        return entry.result.clone();
+                    }
+                }
+            }
+        }
+        let result = read_dev_manifest(path, dev_plugin.dev_url.as_deref());
+        if let Some((modified_nanos, file_len)) = stamp {
+            if let Ok(mut cache) = self.dev_manifest_cache.lock() {
+                cache.insert(
+                    dev_plugin.manifest_path.clone(),
+                    CachedDevManifest {
+                        dev_url: dev_plugin.dev_url.clone(),
+                        modified_nanos,
+                        file_len,
+                        result: result.clone(),
+                    },
+                );
+            }
+        }
+        result
     }
 
     pub(crate) fn ensure_builtin_plugins(&mut self, enable_missing: bool) {

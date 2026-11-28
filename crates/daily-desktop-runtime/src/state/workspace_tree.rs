@@ -232,7 +232,8 @@ impl AppState {
             .collect::<Vec<_>>();
         self.nodes.retain(|node| !node_ids.contains(&node.id));
         for node in &mut self.nodes {
-            node.children.retain(|child_id| !node_ids.contains(child_id));
+            node.children
+                .retain(|child_id| !node_ids.contains(child_id));
         }
         self.sessions
             .retain(|session| !session_ids.contains(&session.id));
@@ -410,7 +411,10 @@ impl AppState {
     }
 
     pub fn open_session(&mut self, session_id: u64) -> Result<(), String> {
-        if self.session(session_id).is_none_or(|session| session.worker_binding.is_some()) {
+        if self
+            .session(session_id)
+            .is_none_or(|session| session.worker_binding.is_some())
+        {
             return Err("Session was not found.".into());
         }
         self.active_session_id = Some(session_id);

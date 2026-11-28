@@ -35,9 +35,11 @@ pub struct AgentStore {
         Mutex<std::collections::BTreeMap<String, (String, Vec<String>)>>,
     pub(crate) worker_catalog:
         Mutex<std::collections::BTreeMap<String, Vec<crate::workers::WorkerRole>>>,
-    pub(crate) router_started: std::sync::atomic::AtomicBool,
+    pub(crate) worker_dispatcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     #[cfg(feature = "native-plugins")]
     pub(crate) native_plugin_runner: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) observers: std::sync::Arc<Mutex<crate::runtime::events::StateObservers>>,
+    pub(crate) worktree_operations: std::sync::Arc<Mutex<()>>,
     pub(crate) agent_checkpoints: std::sync::Arc<crate::agent_checkpoints::SqliteCheckpointStore>,
     pub(crate) tasks: crate::tasks::TaskStore,
     pub(crate) terminals: crate::terminal::TerminalManager,

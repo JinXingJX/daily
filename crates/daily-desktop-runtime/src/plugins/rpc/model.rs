@@ -350,6 +350,8 @@ mod tests {
         apply_reasoning_effort(&mut other, ModelProviderKind::AnthropicMessages, "low").unwrap();
         assert_eq!(other, "claude-x");
 
-        assert!(apply_reasoning_effort(&mut model, ModelProviderKind::CodexLogin, "turbo").is_err());
+        assert!(
+            apply_reasoning_effort(&mut model, ModelProviderKind::CodexLogin, "turbo").is_err()
+        );
     }
 }

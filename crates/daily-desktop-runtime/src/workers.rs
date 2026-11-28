@@ -8,7 +8,7 @@ use crate::tasks::handle_rpc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::atomic::Ordering, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 pub(crate) const CUSTOM: &str = "daily.configured";
 const KIND: &str = "daily.worker.message";
@@ -76,9 +76,7 @@ fn catalog(store: &AgentStore) -> Result<BTreeMap<String, Vec<WorkerRole>>, Stri
         .plugins
         .installed_manifests()
         .into_iter()
-        .filter(|plugin| {
-            plugin.enabled && has_managed_worker(plugin)
-        })
+        .filter(|plugin| plugin.enabled && has_managed_worker(plugin))
     {
         let details = plugin
             .contributes
@@ -454,43 +452,72 @@ pub(crate) fn open_view_thread(store: &AgentStore, input: Value) -> Result<Value
     let owner = &object.plugin_id;
     validate_worker_object(&object, owner)?;
     let role = role_for(store, owner, PLUGIN_AGENT_ROLE)?;
-    let source = input.source_session_id.filter(|id| {
-        store.state.lock().is_ok_and(|state| {
-            state.session(*id).is_some_and(|session| session.worker_binding.is_none())
+    let source = input
+        .source_session_id
+        .filter(|id| {
+            store.state.lock().is_ok_and(|state| {
+                state
+                    .session(*id)
+                    .is_some_and(|session| session.worker_binding.is_none())
+            })
         })
-    }).unwrap_or(0) as i64;
+        .unwrap_or(0) as i64;
     let object_json = serde_json::to_string(&object).map_err(err)?;
-    let id = store.tasks.transaction(|db| {
-        let existing = db.query_row(
+    let id =
+        store.tasks.transaction(|db| {
+            let existing = db.query_row(
             "SELECT session FROM worker_view_threads WHERE owner=? AND object=? AND source=?",
             params![owner, object_json, source],
             |row| row.get::<_, String>(0),
         ).optional().map_err(err)?;
-        if let Some(id) = existing {
-            if agent::with_sessions(store, owner, |sessions, _| Ok(sessions.list(Some(&object.id))?.iter().any(|session| session.id == id)))? {
-                return Ok(id);
+            if let Some(id) = existing {
+                if agent::with_sessions(store, owner, |sessions, _| {
+                    Ok(sessions
+                        .list(Some(&object.id))?
+                        .iter()
+                        .any(|session| session.id == id))
+                })? {
+                    return Ok(id);
+                }
+                db.execute("DELETE FROM worker_view_threads WHERE session=?", [&id])
+                    .map_err(err)?;
+                db.execute("DELETE FROM worker_threads WHERE session=?", [&id])
+                    .map_err(err)?;
             }
-            db.execute("DELETE FROM worker_view_threads WHERE session=?", [&id]).map_err(err)?;
-            db.execute("DELETE FROM worker_threads WHERE session=?", [&id]).map_err(err)?;
-        }
-        let title = format!("{} · {}", role.name, object.id);
-        let id = create_thread(db, store, owner, &role.id, &object.id, &title)?;
-        db.execute("INSERT INTO worker_manual_threads VALUES(?)", [&id]).map_err(err)?;
-        db.execute("INSERT INTO worker_view_threads VALUES(?,?,?,?)", params![id, owner, object_json, source]).map_err(err)?;
-        Ok(id)
-    })?;
+            let title = format!("{} · {}", role.name, object.id);
+            let id = create_thread(db, store, owner, &role.id, &object.id, &title)?;
+            db.execute("INSERT INTO worker_manual_threads VALUES(?)", [&id])
+                .map_err(err)?;
+            db.execute(
+                "INSERT INTO worker_view_threads VALUES(?,?,?,?)",
+                params![id, owner, object_json, source],
+            )
+            .map_err(err)?;
+            Ok(id)
+        })?;
     Ok(json!({"sessionId":id}))
 }
 
-fn view_thread_context(store: &AgentStore, thread: &str, owner: &str) -> Result<Option<(ObjectRef, Option<u64>)>, String> {
+fn view_thread_context(
+    store: &AgentStore,
+    thread: &str,
+    owner: &str,
+) -> Result<Option<(ObjectRef, Option<u64>)>, String> {
     store.tasks.query(|db| {
         db.query_row(
             "SELECT object,source FROM worker_view_threads WHERE session=? AND owner=?",
             params![thread, owner],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-        ).optional().map_err(err)?.map(|(object, source)| {
-            Ok((serde_json::from_str(&object).map_err(err)?, (source > 0).then_some(source as u64)))
-        }).transpose()
+        )
+        .optional()
+        .map_err(err)?
+        .map(|(object, source)| {
+            Ok((
+                serde_json::from_str(&object).map_err(err)?,
+                (source > 0).then_some(source as u64),
+            ))
+        })
+        .transpose()
     })
 }
 
@@ -509,7 +536,7 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
     }
     let existing = p["sessionId"].as_str();
     let saved_role = if let Some(id) = existing {
-        store.tasks.transaction(|db| {
+        store.tasks.query(|db| {
             db.query_row(
                 "SELECT role FROM worker_threads WHERE session=? AND owner=?",
                 params![id, owner],
@@ -562,7 +589,7 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
         let record =
             agent_session::plugin_agent_session_get(store, owner, json!({"sessionId":id}))?;
         if let Some(parent) = parent {
-            let linked = store.tasks.transaction(|db| {
+            let linked = store.tasks.query(|db| {
                 db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM worker_messages WHERE session=? AND parent=?)",
                     params![id, parent as i64],
@@ -588,7 +615,7 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
         let mut scope = optional_text(&p, "scope").map(str::to_owned);
         if scope.is_none() && owner != CUSTOM {
             if let Some(parent) = parent {
-                let scopes = store.tasks.transaction(|db| {
+                let scopes = store.tasks.query(|db| {
                     let mut q = db.prepare(
                         "SELECT DISTINCT w.scope FROM worker_threads w JOIN worker_messages m ON m.session=w.session
                          WHERE m.parent=? AND w.owner=? AND w.role=? LIMIT 2",
@@ -653,7 +680,12 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
             .map(|binding| binding.profile.clone());
         Some(match previous {
             Some(profile) => profile,
-            None => worker_profile(store, owner, &role, parent.or_else(|| view_context.as_ref().and_then(|(_, source)| *source)))?,
+            None => worker_profile(
+                store,
+                owner,
+                &role,
+                parent.or_else(|| view_context.as_ref().and_then(|(_, source)| *source)),
+            )?,
         })
     } else {
         None
@@ -671,7 +703,8 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
     } else {
         None
     };
-    let requested_object: Option<ObjectRef> = serde_json::from_value(p["object"].clone()).map_err(err)?;
+    let requested_object: Option<ObjectRef> =
+        serde_json::from_value(p["object"].clone()).map_err(err)?;
     let bound_object = view_context.map(|(object, _)| object);
     if let Some(object) = &requested_object {
         validate_worker_object(object, owner)?;
@@ -788,7 +821,7 @@ fn runs(
     session: Option<&str>,
 ) -> Result<Vec<Value>, String> {
     let session_limit = session;
-    store.tasks.transaction(|db|{
+    store.tasks.query(|db|{
         let mut q=db.prepare("SELECT w.owner,w.role,w.session,m.parent,t.summary,COALESCE(json_extract(t.data,'$.input.message'),json_extract(t.data,'$.input.workerMessage'),t.id) FROM worker_messages m JOIN tasks t ON t.id=m.task JOIN worker_threads w ON w.session=m.session WHERE (?1 IS NULL OR m.parent=?1) AND (?2 IS NULL OR w.session=?2) ORDER BY m.rowid DESC LIMIT 30").map_err(err)?;
         let rows=q.query_map(params![parent.map(|n|n as i64),session],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).map_err(err)?;
         rows.map(|row|{let(owner,role,session,parent,snapshot,message)=row.map_err(err)?;let mut task:Value=serde_json::from_str(&snapshot).map_err(err)?;
@@ -811,7 +844,7 @@ pub(crate) fn threads(store: &AgentStore) -> Result<Value, String> {
         .map(|p| p.identifier)
         .collect();
     owners.push(CUSTOM.into());
-    let links=store.tasks.transaction(|db|{
+    let links=store.tasks.query(|db|{
         let mut q=db.prepare("SELECT w.session,w.role,m.parent,json_extract(t.summary,'$.status'),t.id,json_extract(t.summary,'$.progress.message'),json_extract(t.summary,'$.artifact') FROM worker_threads w LEFT JOIN worker_messages m ON m.rowid=(SELECT last.rowid FROM worker_messages last JOIN tasks current ON current.id=last.task
             WHERE last.session=w.session ORDER BY CASE json_extract(current.summary,'$.status')
               WHEN 'waiting_input' THEN 0 WHEN 'running' THEN 1 WHEN 'cancelling' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,
@@ -868,18 +901,29 @@ pub(crate) fn session(store: &AgentStore, p: Value) -> Result<Value, String> {
         result["session"]["running"] = json!(session.running_turn_id.is_some());
         if let Some(entries) = result["session"]["entries"].as_array_mut() {
             let answered = store.tasks.query(|db| {
-                let mut query = db.prepare(
-                    "SELECT turn,id,question,answer FROM worker_questions
+                let mut query = db
+                    .prepare(
+                        "SELECT turn,id,question,answer FROM worker_questions
                      WHERE session=? AND answer IS NOT NULL ORDER BY rowid",
-                ).map_err(err)?;
-                let rows = query.query_map([session.id as i64], |row| {
-                    Ok((row.get::<_, i64>(0)? as u64, row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?, row.get::<_, String>(3)?))
-                }).map_err(err)?;
+                    )
+                    .map_err(err)?;
+                let rows = query
+                    .query_map([session.id as i64], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)? as u64,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    })
+                    .map_err(err)?;
                 let mut answered = BTreeMap::<u64, Vec<_>>::new();
                 for row in rows {
                     let (turn, id, question, answer) = row.map_err(err)?;
-                    answered.entry(turn).or_default().push((id, question, answer));
+                    answered
+                        .entry(turn)
+                        .or_default()
+                        .push((id, question, answer));
                 }
                 Ok(answered)
             })?;
@@ -1065,12 +1109,15 @@ pub(crate) fn tools(app: &RuntimeContext, parent: u64, turn_id: u64) -> Vec<Agen
         .collect()
 }
 pub(crate) fn start_dispatcher(app: &RuntimeContext) {
-    if app.store.router_started.swap(true, Ordering::AcqRel) {
+    let Ok(mut slot) = app.store.worker_dispatcher.lock() else {
+        return;
+    };
+    if slot.is_some() {
         return;
     }
     let weak = std::sync::Arc::downgrade(&app.store);
     let emit = app.emit_event.clone();
-    tokio::spawn(async move {
+    *slot = Some(tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(600)).await;
             let Some(store) = weak.upgrade() else { break };
@@ -1104,7 +1151,7 @@ pub(crate) fn start_dispatcher(app: &RuntimeContext) {
                 eprintln!("Plugin tool delivery: {error}");
             }
         }
-    });
+    }));
 }
 
 fn worker_session_id(app: &RuntimeContext, claim: &Value) -> Result<(u64, i64), String> {
@@ -1589,7 +1636,11 @@ pub(crate) fn enqueue_message(
         Ok(())
     })?;
     drain_inbox(app, Some(input.session_id))?;
-    Ok(store.state.lock().map_err(err)?.snapshot_for(!crate::runtime::events::scoped(app)))
+    Ok(store
+        .state
+        .lock()
+        .map_err(err)?
+        .snapshot_for(!crate::runtime::events::scoped(app)))
 }
 
 fn drain_inbox(app: &RuntimeContext, only_session: Option<u64>) -> Result<(), String> {
