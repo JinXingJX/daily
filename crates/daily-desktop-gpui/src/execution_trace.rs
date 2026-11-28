@@ -4,7 +4,6 @@
 //! inline approvals -> checkpoint recovery -> final response) as a crisp vertical CLI tree
 //! inspired by Claude Code and Codex CLI, with zero animations and zero visual bloat.
 
-use crate::theme::MONO;
 use crate::ui;
 use crate::workspace::Turn;
 use gpui::{div, prelude::*, px, rgb, Div, SharedString};
@@ -270,37 +269,22 @@ pub fn active_watched_file(turn: Option<&Turn>) -> Option<String> {
 /// Renders a formatted monospace code/diff detail block inside an expanded CLI branch.
 pub fn render_detail_block(text: &str) -> Div {
     let t = ui::t();
-    let mut block = div()
+    let mut block = ui::code_box(t.line_shell)
         .px(px(10.))
         .py(px(6.))
-        .rounded(px(4.))
-        .bg(rgb(t.well))
-        .border_1()
-        .border_color(rgb(t.line_shell))
-        .font_family(MONO)
         .text_size(px(11.))
-        .line_height(px(17.))
-        .flex()
-        .flex_col();
+        .line_height(px(17.));
 
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
     for line in lines.into_iter().take(28) {
-        let (row_bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
-            (Some(rgb(t.tint_verdigris)), rgb(t.datum_verdigris))
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            (Some(rgb(t.tint_rose)), rgb(t.ghost_rose))
-        } else if line.starts_with("@@") {
-            (Some(rgb(t.tint_loom)), rgb(t.loom_active))
-        } else {
-            (None, rgb(t.ink_2))
-        };
+        let (row_bg, fg) = ui::diff_line_colors(t, line, t.ink_2);
         block = block.child(
             div()
                 .px(px(4.))
                 .rounded(px(2.))
-                .when_some(row_bg, |row, bg| row.bg(bg))
-                .text_color(fg)
+                .when_some(row_bg, |row, bg| row.bg(rgb(bg)))
+                .text_color(rgb(fg))
                 .child(line.to_owned()),
         );
     }

@@ -482,13 +482,9 @@ impl Render for ShortDrama {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(12.))
-                                .child(if running {
-                                    ui::belt("production-belt", Cat::Mustard, 24., 24.)
-                                        .into_any_element()
-                                } else {
-                                    ui::cat_square(Cat::Mustard, 24.).into_any_element()
-                                })
+                                .gap(px(10.))
+                                .child(ui::cat_square(Cat::Mustard, 12.))
+                                .when(running, |row| row.child(ui::led(t.loom_active)))
                                 .child(ui::label(format!("制片 · {}", job.stage)))
                                 .child(ui::muted(job.message.clone()).flex_1().min_w_0()),
                         )
@@ -535,7 +531,7 @@ impl Render for ShortDrama {
                                                     .font_family(theme::MONO)
                                                     .text_size(px(11.))
                                                     .font_weight(gpui::FontWeight::BOLD)
-                                                    .text_color(rgb(theme::PAPER_INK_3))
+                                                    .text_color(rgb(ui::t().ink_3))
                                                     .child(shot.label.clone())
                                                     .child(format!("{}s", shot.seconds)),
                                             )

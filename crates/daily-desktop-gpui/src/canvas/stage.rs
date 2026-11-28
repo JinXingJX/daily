@@ -36,14 +36,14 @@ pub enum CanvasStageEvent {
     LassoContext(Vec<String>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum DragMode {
     Pan {
         last_x: f32,
         last_y: f32,
     },
     Node {
-        id_index: usize,
+        node_id: String,
         last_x: f32,
         last_y: f32,
     },
@@ -54,7 +54,7 @@ enum DragMode {
         curr_y: f32,
     },
     Wire {
-        from_index: usize,
+        from_id: String,
         curr_x: f32,
         curr_y: f32,
     },
@@ -264,7 +264,7 @@ impl CanvasStage {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mode) = self.drag else {
+        let Some(mode) = self.drag.clone() else {
             return;
         };
         let (lx, ly) = self.local_point(event.position);
@@ -279,20 +279,23 @@ impl CanvasStage {
                 cx.notify();
             }
             DragMode::Node {
-                id_index,
+                node_id,
                 last_x,
                 last_y,
             } => {
                 let zoom = self.vp.zoom.max(0.1);
-                if let Some(node) = self.board.nodes.get(id_index).cloned() {
-                    self.board
-                        .move_node(&node.id, (lx - last_x) / zoom, (ly - last_y) / zoom);
+                if self
+                    .board
+                    .move_node(&node_id, (lx - last_x) / zoom, (ly - last_y) / zoom)
+                {
+                    self.drag = Some(DragMode::Node {
+                        node_id,
+                        last_x: lx,
+                        last_y: ly,
+                    });
+                } else {
+                    self.drag = None;
                 }
-                self.drag = Some(DragMode::Node {
-                    id_index,
-                    last_x: lx,
-                    last_y: ly,
-                });
                 cx.notify();
             }
             DragMode::Lasso {
@@ -306,9 +309,9 @@ impl CanvasStage {
                 });
                 cx.notify();
             }
-            DragMode::Wire { from_index, .. } => {
+            DragMode::Wire { from_id, .. } => {
                 self.drag = Some(DragMode::Wire {
-                    from_index,
+                    from_id,
                     curr_x: lx,
                     curr_y: ly,
                 });
@@ -346,28 +349,12 @@ impl CanvasStage {
                 cx.notify();
             }
             DragMode::Wire {
-                from_index,
+                from_id,
                 curr_x,
                 curr_y,
             } => {
                 let (wx, wy) = self.screen_to_world(curr_x, curr_y);
-                let from_id = self.board.nodes.get(from_index).map(|n| n.id.clone());
-                let target_id = self
-                    .board
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter(|(idx, _)| *idx != from_index)
-                    .find(|(_, node)| {
-                        let (ix, iy) = node.input_port();
-                        ((ix - wx).powi(2) + (iy - wy).powi(2)).sqrt() < 56.
-                            || (wx >= node.x
-                                && wx <= node.x + node.width
-                                && wy >= node.y
-                                && wy <= node.y + node.height)
-                    })
-                    .map(|(_, n)| n.id.clone());
-                if let (Some(from_id), Some(to_id)) = (from_id, target_id) {
+                if let Some(to_id) = resolve_wire_target(&self.board, &from_id, wx, wy) {
                     if self
                         .board
                         .connect_nodes(&from_id, &to_id, BoardEdgeKind::DataPipe, None)
@@ -394,13 +381,7 @@ impl CanvasStage {
         }
     }
 
-    fn render_node(
-        &self,
-        idx: usize,
-        node: &BoardNode,
-        lod: ZoomLod,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn render_node(&self, node: &BoardNode, lod: ZoomLod, cx: &Context<Self>) -> impl IntoElement {
         let t = ui::t();
         let vp = self.vp;
         let sx = node.x * vp.zoom + vp.x;
@@ -594,6 +575,7 @@ impl CanvasStage {
         }
 
         // Minimal 8px right-edge port handle for connecting pipes.
+        let wire_from_id = node.id.clone();
         let port = div()
             .id(SharedString::from(format!("wire-out-{}", node.id)))
             .absolute()
@@ -612,7 +594,7 @@ impl CanvasStage {
                     cx.stop_propagation();
                     let (lx, ly) = this.local_point(event.position);
                     this.drag = Some(DragMode::Wire {
-                        from_index: idx,
+                        from_id: wire_from_id.clone(),
                         curr_x: lx,
                         curr_y: ly,
                     });
@@ -646,7 +628,7 @@ impl CanvasStage {
                     }
                     this.selected.insert(node_id.clone());
                     this.drag = Some(DragMode::Node {
-                        id_index: idx,
+                        node_id: node_id.clone(),
                         last_x: lx,
                         last_y: ly,
                     });
@@ -665,8 +647,7 @@ impl Render for CanvasStage {
         let vp = self.vp;
         let lod = ZoomLod::from_zoom(vp.zoom);
         let board_for_paint = self.board.clone();
-        let drag_snapshot = self.drag;
-        let dark = t.dark;
+        let drag_snapshot = self.drag.clone();
         let entity_for_bounds = cx.entity();
 
         let backdrop = canvas(
@@ -680,19 +661,25 @@ impl Render for CanvasStage {
                     stage.last_view_size = (w, h);
                     stage.last_bounds_origin = (ox, oy);
                 });
-                paint_backdrop(bounds, &board_for_paint, vp, drag_snapshot, dark, window);
+                paint_backdrop(
+                    bounds,
+                    &board_for_paint,
+                    vp,
+                    drag_snapshot.as_ref(),
+                    t,
+                    window,
+                );
             },
         )
         .absolute()
         .inset_0();
 
         let (view_w, view_h) = self.last_view_size;
-        let visible_nodes: Vec<(usize, &BoardNode)> = self
+        let visible_nodes: Vec<&BoardNode> = self
             .board
             .nodes
             .iter()
-            .enumerate()
-            .filter(|(_, node)| {
+            .filter(|node| {
                 let sx = node.x * vp.zoom + vp.x;
                 let sy = node.y * vp.zoom + vp.y;
                 let sw = node.width * vp.zoom;
@@ -792,7 +779,7 @@ impl Render for CanvasStage {
             .children(
                 visible_nodes
                     .into_iter()
-                    .map(|(idx, node)| self.render_node(idx, node, lod, cx)),
+                    .map(|node| self.render_node(node, lod, cx)),
             )
             .children(tethers.into_iter().map(|tether| {
                 let target_id = tether.node_id.clone();
@@ -826,12 +813,31 @@ impl Render for CanvasStage {
     }
 }
 
+fn resolve_wire_target(board: &BoardDocument, from_id: &str, wx: f32, wy: f32) -> Option<String> {
+    if !board.nodes.iter().any(|node| node.id == from_id) {
+        return None;
+    }
+    board
+        .nodes
+        .iter()
+        .filter(|node| node.id != from_id)
+        .find(|node| {
+            let (ix, iy) = node.input_port();
+            ((ix - wx).powi(2) + (iy - wy).powi(2)).sqrt() < 56.
+                || (wx >= node.x
+                    && wx <= node.x + node.width
+                    && wy >= node.y
+                    && wy <= node.y + node.height)
+        })
+        .map(|node| node.id.clone())
+}
+
 fn paint_backdrop(
     bounds: Bounds<Pixels>,
     board: &BoardDocument,
     vp: BoardViewport,
-    drag: Option<DragMode>,
-    dark: bool,
+    drag: Option<&DragMode>,
+    t: &'static theme::Theme,
     window: &mut Window,
 ) {
     let w = f32::from(bounds.size.width);
@@ -844,7 +850,7 @@ fn paint_backdrop(
 
     // Subtle 1px dot grid.
     let step = 28.0 * vp.zoom;
-    let dot_hex = if dark { 0x2B2B33 } else { 0xD5D1C8 };
+    let dot_hex = t.canvas_dot;
     if step >= 14.0 {
         let sx = vp.x.rem_euclid(step);
         let sy = vp.y.rem_euclid(step);
@@ -875,32 +881,25 @@ fn paint_backdrop(
         let p0 = point(px(ox + fx * vp.zoom + vp.x), px(oy + fy * vp.zoom + vp.y));
         let p3 = point(px(ox + tx * vp.zoom + vp.x), px(oy + ty * vp.zoom + vp.y));
         let line_hex = if edge.provisional {
-            if dark {
-                0xA394EB
-            } else {
-                0x564796
-            }
-        } else if dark {
-            0x4A4A56
+            t.loom_active
         } else {
-            0xB8B3A8
+            t.canvas_edge
         };
         paint_hairline_curve(p0, p3, line_hex, edge.provisional, window);
     }
 
     // Live wiring preview.
     if let Some(DragMode::Wire {
-        from_index,
+        from_id,
         curr_x,
         curr_y,
     }) = drag
     {
-        if let Some(from) = board.nodes.get(from_index) {
+        if let Some(from) = board.nodes.iter().find(|node| node.id == *from_id) {
             let (fx, fy) = from.output_port();
             let p0 = point(px(ox + fx * vp.zoom + vp.x), px(oy + fy * vp.zoom + vp.y));
-            let p3 = point(px(ox + curr_x), px(oy + curr_y));
-            let wire_hex = if dark { 0xE07A52 } else { 0xC24E27 };
-            paint_hairline_curve(p0, p3, wire_hex, false, window);
+            let p3 = point(px(ox + *curr_x), px(oy + *curr_y));
+            paint_hairline_curve(p0, p3, t.signal, false, window);
         }
     }
 
@@ -912,11 +911,11 @@ fn paint_backdrop(
         curr_y,
     }) = drag
     {
-        let left = ox + start_x.min(curr_x);
-        let top = oy + start_y.min(curr_y);
-        let lw = (curr_x - start_x).abs().max(2.);
-        let lh = (curr_y - start_y).abs().max(2.);
-        let lasso_hex = if dark { 0xE07A52 } else { 0xC24E27 };
+        let left = ox + start_x.min(*curr_x);
+        let top = oy + start_y.min(*curr_y);
+        let lw = (*curr_x - *start_x).abs().max(2.);
+        let lh = (*curr_y - *start_y).abs().max(2.);
+        let lasso_hex = t.signal;
         window.paint_quad(fill(
             Bounds::new(point(px(left), px(top)), size(px(lw), px(lh))),
             alpha(lasso_hex, 0.08),
@@ -979,5 +978,30 @@ fn paint_hairline_curve(
         if let Ok(path) = b.build() {
             window.paint_path(path, alpha(color_hex, 0.85));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_wire_target;
+    use crate::canvas::board_model::seeded_fallback;
+
+    #[test]
+    fn wire_resolution_uses_stable_node_ids_across_reordering_and_removal() {
+        let mut board = seeded_fallback();
+        let from_id = board.nodes[0].id.clone();
+        let target_id = board.nodes[1].id.clone();
+        let (tx, ty) = board.nodes[1].input_port();
+
+        // Reorder nodes mid-drag: ID lookup must still resolve the intended target.
+        board.nodes.reverse();
+        assert_eq!(
+            resolve_wire_target(&board, &from_id, tx, ty).as_deref(),
+            Some(target_id.as_str())
+        );
+
+        // If the origin node was removed concurrently, wiring aborts cleanly.
+        board.nodes.retain(|node| node.id != from_id);
+        assert_eq!(resolve_wire_target(&board, &from_id, tx, ty), None);
     }
 }

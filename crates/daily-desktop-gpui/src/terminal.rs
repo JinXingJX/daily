@@ -282,18 +282,14 @@ fn unseen_bytes(next: u64, start: u64, bytes: &[u8]) -> Option<&[u8]> {
     Some(&bytes[consumed.min(bytes.len() as u64) as usize..])
 }
 
-fn palette(color: Color, default: u32) -> u32 {
-    const ANSI: [u32; 16] = [
-        0x282522, 0xaa392d, 0x527033, 0x966517, 0x335f97, 0x80558f, 0x35716e, 0xd1c8ba, 0x777069,
-        0xc85045, 0x668946, 0xa57827, 0x4977ae, 0x9565a7, 0x498c87, 0xfffbf3,
-    ];
+fn palette(color: Color, default: u32, ansi: &[u32; 16]) -> u32 {
     match color {
         Color::Spec(color) => u32::from_be_bytes([0, color.r, color.g, color.b]),
         Color::Named(NamedColor::Foreground | NamedColor::Background | NamedColor::Cursor) => {
             default
         }
-        Color::Named(color) => ANSI.get(color as usize).copied().unwrap_or(default),
-        Color::Indexed(index @ 0..=15) => ANSI[index as usize],
+        Color::Named(color) => ansi.get(color as usize).copied().unwrap_or(default),
+        Color::Indexed(index @ 0..=15) => ansi[index as usize],
         Color::Indexed(index @ 16..=231) => {
             let index = u32::from(index) - 16;
             let level = |value| if value == 0 { 0 } else { 55 + value * 40 };
@@ -392,6 +388,10 @@ impl EntityInputHandler for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = crate::ui::t();
+        let default_fg = t.terminal_fg;
+        let default_bg = t.terminal_bg;
+        let ansi = &t.terminal_ansi;
         let content = self.terminal.renderable_content();
         let cursor = content.cursor.point;
         let cursor_visible =
@@ -399,15 +399,15 @@ impl Render for TerminalView {
         let mut grid = div().flex().flex_col().gap_0();
         let mut row = div().flex().h(px(18.));
         let mut run = String::new();
-        let mut style = (0x2a2723, 0xfbf8f0, false);
+        let mut style = (default_fg, default_bg, false);
         for item in content.display_iter {
             let cell = item.cell;
             if !cell
                 .flags
                 .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
             {
-                let mut foreground = palette(cell.fg, 0x2a2723);
-                let mut background = palette(cell.bg, 0xfbf8f0);
+                let mut foreground = palette(cell.fg, default_fg, ansi);
+                let mut background = palette(cell.bg, default_bg, ansi);
                 if cell.flags.contains(Flags::INVERSE) || (cursor_visible && item.point == cursor) {
                     std::mem::swap(&mut foreground, &mut background);
                 }
@@ -491,9 +491,9 @@ impl Render for TerminalView {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(crate::theme::PAPER))
+            .bg(rgb(t.terminal_bg))
             .border_1()
-            .border_color(rgb(crate::theme::PAPER_LINE))
+            .border_color(rgb(t.line_shell))
             .rounded(px(6.))
             .p(px(10.))
             .font_family(crate::theme::MONO)
@@ -507,17 +507,13 @@ impl Render for TerminalView {
                         .bottom_1()
                         .left_2()
                         .px_2()
-                        .bg(rgb(crate::theme::PAPER_TINT_SIGNAL))
-                        .text_color(rgb(crate::theme::PAPER_INK))
+                        .bg(rgb(t.tint_signal))
+                        .text_color(rgb(t.ink))
                         .child(self.marked.clone()),
                 )
             })
             .when_some(self.error.clone(), |element, error| {
-                element.child(
-                    div()
-                        .text_color(rgb(crate::theme::PAPER_ERROR))
-                        .child(error),
-                )
+                element.child(div().text_color(rgb(t.status_error)).child(error))
             })
     }
 }

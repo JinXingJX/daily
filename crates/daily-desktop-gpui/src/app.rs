@@ -359,35 +359,42 @@ impl Daily {
         mut failures: tokio::sync::watch::Receiver<Option<String>>,
         cx: &mut Context<Self>,
     ) {
-        self.observer = Some(cx.spawn(async move |view, cx| {
-            loop {
-                if let Some(error) = failures.borrow_and_update().clone() {
-                    let _ = view.update(cx, |this, cx| {
-                        this.connection = None;
-                        this.session_observer = None;
-                        this.error = Some(error);
-                        cx.notify();
-                    });
-                    break;
-                }
-                tokio::select! {
-                    update = observation.events.recv() => {
-                        if view.update(cx, |this, cx| match update {
-                            Ok(snapshot) => {
-                                if let Ok(snapshot) = serde_json::from_value::<Snapshot>((*snapshot).clone()) {
-                                    this.install_workspace_snapshot(snapshot, this.selected_session, cx);
-                                }
+        self.observer = Some(cx.spawn(async move |view, cx| loop {
+            if let Some(error) = failures.borrow_and_update().clone() {
+                let _ = view.update(cx, |this, cx| {
+                    this.connection = None;
+                    this.session_observer = None;
+                    this.error = Some(error);
+                    cx.notify();
+                });
+                break;
+            }
+            tokio::select! {
+                update = observation.events.recv() => {
+                    if view.update(cx, |this, cx| match update {
+                        Ok(snapshot) => {
+                            match serde_json::from_value::<Snapshot>((*snapshot).clone()) {
+                                Ok(snapshot) => this.install_workspace_snapshot(
+                                    snapshot,
+                                    this.selected_session,
+                                    cx,
+                                ),
+                                Err(error) => crate::log::warn(
+                                    "workspace",
+                                    "failed to decode workspace://state snapshot",
+                                    error,
+                                ),
                             }
-                            Err(broadcast::error::RecvError::Lagged(_)) => this.refresh_workspace(cx),
-                            Err(broadcast::error::RecvError::Closed) => {},
-                        }).is_err() {
-                            break;
                         }
+                        Err(broadcast::error::RecvError::Lagged(_)) => this.refresh_workspace(cx),
+                        Err(broadcast::error::RecvError::Closed) => {},
+                    }).is_err() {
+                        break;
                     }
-                    changed = failures.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
+                }
+                changed = failures.changed() => {
+                    if changed.is_err() {
+                        break;
                     }
                 }
             }
@@ -426,14 +433,16 @@ impl Daily {
                 .call::<Snapshot>("get_workspace_snapshot", json!({}))
                 .await
         });
-        cx.spawn(async move |view, cx| {
-            if let Ok(Ok(snapshot)) = request.await {
+        cx.spawn(async move |view, cx| match request.await {
+            Ok(Ok(snapshot)) => {
                 let _ = view.update(cx, |this, cx| {
                     if this.generation == generation {
                         this.install_workspace_snapshot(snapshot, this.selected_session, cx);
                     }
                 });
             }
+            Ok(Err(error)) => crate::log::warn("workspace", "get_workspace_snapshot failed", error),
+            Err(error) => crate::log::warn("workspace", "refresh_workspace task failed", error),
         })
         .detach();
     }
@@ -496,10 +505,13 @@ impl Daily {
                     }
                     match update {
                         Ok(update) => {
-                            if let Ok(update) =
-                                serde_json::from_value::<SessionUpdate>((*update).clone())
-                            {
-                                this.apply_session_update(update, cx);
+                            match serde_json::from_value::<SessionUpdate>((*update).clone()) {
+                                Ok(update) => this.apply_session_update(update, cx),
+                                Err(error) => crate::log::warn(
+                                    "session",
+                                    "failed to decode session://state update",
+                                    error,
+                                ),
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -572,8 +584,8 @@ impl Daily {
                 .await?;
             Ok::<_, String>((list.boards, doc))
         });
-        cx.spawn(async move |view, cx| {
-            if let Ok(Ok((boards, doc))) = request.await {
+        cx.spawn(async move |view, cx| match request.await {
+            Ok(Ok((boards, doc))) => {
                 let _ = view.update(cx, |this, cx| {
                     if this.generation != generation {
                         return;
@@ -588,6 +600,8 @@ impl Daily {
                     cx.notify();
                 });
             }
+            Ok(Err(error)) => crate::log::warn("boards", "load_boards failed", error),
+            Err(error) => crate::log::warn("boards", "load_boards task failed", error),
         })
         .detach();
     }
@@ -1039,12 +1053,22 @@ impl Daily {
         }
     }
 
+    fn persist_preferences(&self) {
+        let prefs = self.preferences.clone();
+        self.background.spawn_blocking(move || {
+            if let Err(error) = prefs.save() {
+                crate::log::warn("preferences", "failed to save desktop preferences", error);
+            }
+        });
+    }
+
     fn toggle_theme_polarity(&mut self, cx: &mut Context<Self>) {
         self.preferences.theme = if self.preferences.theme == "dark" {
             "light".into()
         } else {
             "dark".into()
         };
+        self.persist_preferences();
         cx.notify();
     }
 
@@ -1101,9 +1125,9 @@ impl Daily {
             let option_id = option.option_id.clone();
             let id = SharedString::from(format!("{request}:{option_id}"));
             let control = if Some(index) == confirm {
-                ui::ink_key(id, option.name.clone())
+                ui::dyed(id, option.name.clone())
             } else {
-                ui::paper_key(id, option.name.clone())
+                ui::key(id, option.name.clone())
             };
             actions = actions.child(control.h(px(28.)).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -1113,7 +1137,7 @@ impl Daily {
         }
         let request = request_id.clone();
         actions = actions.child(
-            ui::paper_key(SharedString::from(format!("cancel-{request_id}")), "取消")
+            ui::key(SharedString::from(format!("cancel-{request_id}")), "取消")
                 .h(px(28.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.respond_to_interaction(request.clone(), None, cx)
@@ -1255,8 +1279,8 @@ impl Daily {
                 .call::<Vec<TerminalSession>>("terminal_list", json!({}))
                 .await
         });
-        cx.spawn(async move |view, cx| {
-            if let Ok(Ok(terminals)) = request.await {
+        cx.spawn(async move |view, cx| match request.await {
+            Ok(Ok(terminals)) => {
                 let _ = view.update(cx, |this, cx| {
                     if generation == this.generation {
                         this.terminals = terminals;
@@ -1264,6 +1288,8 @@ impl Daily {
                     }
                 });
             }
+            Ok(Err(error)) => crate::log::warn("terminal", "terminal_list failed", error),
+            Err(error) => crate::log::warn("terminal", "list_terminals task failed", error),
         })
         .detach();
     }
@@ -1474,18 +1500,23 @@ impl Daily {
         });
         self.claude_quota_task = Some(cx.spawn(async move |view, cx| {
             while let Some(result) = stream.recv().await {
-                if let Ok(quota) = result {
-                    if view
-                        .update(cx, |this, cx| {
-                            if let Some(quota) = &quota {
-                                this.quota_notice("Claude", &quota.windows);
-                            }
-                            this.claude_quota = quota;
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
+                match result {
+                    Ok(quota) => {
+                        if view
+                            .update(cx, |this, cx| {
+                                if let Some(quota) = &quota {
+                                    this.quota_notice("Claude", &quota.windows);
+                                }
+                                this.claude_quota = quota;
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        crate::log::warn("terminal", "terminal_claude_quota failed", error);
                     }
                 }
             }
@@ -1578,10 +1609,13 @@ impl Daily {
                     }
                     match update {
                         Ok(payload) => {
-                            if let Ok(output) =
-                                serde_json::from_value::<TerminalOutput>((*payload).clone())
-                            {
-                                this.terminal_output(output, cx);
+                            match serde_json::from_value::<TerminalOutput>((*payload).clone()) {
+                                Ok(output) => this.terminal_output(output, cx),
+                                Err(error) => crate::log::warn(
+                                    "terminal",
+                                    "failed to decode terminal://output payload",
+                                    error,
+                                ),
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -2810,6 +2844,7 @@ impl Daily {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.preferences.sidebar_collapsed =
                                     !this.preferences.sidebar_collapsed;
+                                this.persist_preferences();
                                 cx.notify();
                             }))
                             .child("☰"),

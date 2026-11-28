@@ -3,7 +3,7 @@
 //! Compact heights (26-30px), sharp 4-6px corners, crisp 1px hairline borders,
 //! zero animations, zero neumorphic drop shadows, zero bulky round pills.
 
-use crate::theme::{self, Cat, Theme, MONO, PAPER, PAPER_INK, PAPER_INK_3, PAPER_LINE};
+use crate::theme::{self, Cat, Theme, MONO};
 use gpui::{div, prelude::*, px, rgb, Div, ElementId, FontWeight, SharedString, Stateful};
 
 pub fn t() -> &'static Theme {
@@ -15,7 +15,6 @@ enum Face {
     Secondary,
     Active,
     Primary,
-    Ink,
 }
 
 fn button_in(
@@ -53,7 +52,7 @@ fn button_in(
             .bg(rgb(t.well))
             .border_1()
             .border_color(rgb(t.field_edge)),
-        Face::Primary | Face::Ink => base
+        Face::Primary => base
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(t.ink_on_ink))
             .bg(rgb(t.ink))
@@ -109,16 +108,6 @@ pub fn key_off(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stat
 /// Primary high-contrast solid ink button (no gradient, no bulky pill).
 pub fn dyed(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     button_in(t(), id, label, Face::Primary)
-}
-
-/// Confirm action button inside approval gates.
-pub fn ink_key(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    button_in(t(), id, label, Face::Ink)
-}
-
-/// Secondary button on paper surfaces.
-pub fn paper_key(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    button_in(t(), id, label, Face::Secondary)
 }
 
 /// Compact sidebar / list navigation row (28px height, 4px radius, zero shadow).
@@ -328,10 +317,10 @@ pub fn paper() -> Div {
     let t = t();
     div()
         .flex_none()
-        .bg(rgb(if t.dark { t.plate } else { PAPER }))
-        .text_color(rgb(if t.dark { t.ink } else { PAPER_INK }))
+        .bg(rgb(t.plate))
+        .text_color(rgb(t.ink))
         .border_1()
-        .border_color(rgb(if t.dark { t.line_shell } else { PAPER_LINE }))
+        .border_color(rgb(t.line_shell))
         .rounded(px(6.))
 }
 
@@ -364,19 +353,8 @@ pub fn cat_square(cat: Cat, size: f32) -> Div {
         .bg(rgb(cat.main()))
 }
 
-/// Static category mark (replaces moving diagonal belt animation).
-pub fn belt(id: impl Into<ElementId>, cat: Cat, width: f32, height: f32) -> impl IntoElement {
-    let size = width.min(height).min(14.);
-    div()
-        .id(id)
-        .size(px(size))
-        .flex_none()
-        .rounded(px(2.))
-        .bg(rgb(cat.main()))
-}
-
-/// Slim top category strip (24px max, clean monochrome/accent).
-pub fn band(cat: Cat, _height: f32) -> Div {
+/// Slim top category strip (28px high, clean monochrome/accent).
+pub fn band(cat: Cat) -> Div {
     let t = t();
     div()
         .h(px(28.))
@@ -394,6 +372,32 @@ pub fn band(cat: Cat, _height: f32) -> Div {
         .font_family(MONO)
         .text_size(px(11.))
         .child(cat_square(cat, 8.))
+}
+
+/// Shared monospace code/diff box container.
+pub fn code_box(border_color: u32) -> Div {
+    let t = t();
+    div()
+        .rounded(px(4.))
+        .bg(rgb(t.well))
+        .border_1()
+        .border_color(rgb(border_color))
+        .font_family(MONO)
+        .flex()
+        .flex_col()
+}
+
+/// Canonical unified-diff line highlight (background tint + foreground ink).
+pub fn diff_line_colors(t: &'static Theme, line: &str, default_fg: u32) -> (Option<u32>, u32) {
+    if line.starts_with('+') && !line.starts_with("+++") {
+        (Some(t.tint_verdigris), t.datum_verdigris)
+    } else if line.starts_with('-') && !line.starts_with("---") {
+        (Some(t.tint_rose), t.ghost_rose)
+    } else if line.starts_with("@@") {
+        (Some(t.tint_loom), t.loom_active)
+    } else {
+        (None, default_fg)
+    }
 }
 
 /// Clean inline confirmation block (no bright orange banner, 1px hairline border).
@@ -537,7 +541,7 @@ pub fn ticket_row(
                 .flex_none()
                 .font_family(MONO)
                 .text_size(px(11.))
-                .text_color(rgb(if t.dark { t.ink_2 } else { PAPER_INK_3 }))
+                .text_color(rgb(t.ink_2))
                 .child(meta.into()),
         )
         .child(chevron())
@@ -556,7 +560,7 @@ pub fn ticket_current(
         .flex()
         .flex_col()
         .child(
-            band(cat, 28.)
+            band(cat)
                 .child(div().flex_1().min_w_0().truncate().child(band_left.into()))
                 .child(band_right.into()),
         )

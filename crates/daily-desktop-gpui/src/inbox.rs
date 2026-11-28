@@ -73,8 +73,15 @@ impl Inbox {
             while let Some(result) = results.recv().await {
                 if view
                     .update(cx, |inbox, cx| {
-                        if let Ok(list) = result {
-                            inbox.tasks = list.tasks;
+                        match result {
+                            Ok(list) => {
+                                inbox.tasks = list.tasks;
+                                inbox.error = None;
+                            }
+                            Err(error) => {
+                                crate::log::warn("inbox", "list_workspace_tasks failed", &error);
+                                inbox.error = Some(error);
+                            }
                         }
                         cx.notify();
                     })
@@ -140,9 +147,8 @@ impl Inbox {
         let t = ui::t();
         let id = task.id.clone();
         let cat = crate::theme::plugin_cat(&task.plugin_id);
-        let running = task.status == "running";
         // The group header already names the usual state; a row only says its state when it
-        // differs from the group's (and a running row's belt already shows it is running).
+        // differs from the group's.
         let (word, action, reveal) = match task.status.as_str() {
             "queued" => (
                 Some(("QUEUED", t.status_idle)),
@@ -169,11 +175,7 @@ impl Inbox {
             .py(px(10.))
             .border_b(px(1.))
             .border_color(rgb(t.line_shell))
-            .child(if running {
-                ui::belt(SharedString::from(format!("belt-{id}")), cat, 16., 16.).into_any_element()
-            } else {
-                ui::cat_square(cat, 16.).into_any_element()
-            })
+            .child(ui::cat_square(cat, 12.))
             .child(
                 div()
                     .flex_1()

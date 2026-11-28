@@ -23,24 +23,16 @@ pub fn current() -> &'static Theme {
 
 pub const MONO: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
 
-// Clean editorial paper constants (used by Writer, Journal, and confirmations).
-pub const PAPER: u32 = 0xFAF9F6;
-pub const PAPER_INK: u32 = 0x1B1A18;
-pub const PAPER_INK_3: u32 = 0x6B6860;
-pub const PAPER_LINE: u32 = 0xE2DFD7;
-pub const PAPER_LINE_STRONG: u32 = 0xCFCBC1;
-pub const PAPER_ONLINE: u32 = 0x2D6A4F;
-pub const PAPER_PENDING: u32 = 0xB45309;
-pub const PAPER_ERROR: u32 = 0xB83227;
-pub const PAPER_SIGNAL_INK: u32 = 0xB84621;
-pub const PAPER_TINT_SIGNAL: u32 = 0xF5E5DD;
-
 pub struct Theme {
     pub dark: bool,
     /// Sidebar & top perimeter bar surface.
     pub shell: u32,
     /// Infinite canvas drafting plane.
     pub canvas_ground: u32,
+    /// Subtle 1px spatial canvas dot grid.
+    pub canvas_dot: u32,
+    /// Confirmed edge hairline on spatial canvas.
+    pub canvas_edge: u32,
     /// Primary content surface (conversation, editor, plugins).
     pub plate: u32,
     pub plate_line: u32,
@@ -77,6 +69,10 @@ pub struct Theme {
     pub tint_loom: u32,
     pub tint_verdigris: u32,
     pub tint_rose: u32,
+    /// Embedded terminal surface background, foreground, and 16-color ANSI palette.
+    pub terminal_bg: u32,
+    pub terminal_fg: u32,
+    pub terminal_ansi: [u32; 16],
 }
 
 /// Architectural Vellum: crisp quiet daylight studio (default).
@@ -84,13 +80,15 @@ pub static PAPER_THEME: Theme = Theme {
     dark: false,
     shell: 0xF3F2EE,
     canvas_ground: 0xF6F5F1,
+    canvas_dot: 0xD5D1C8,
+    canvas_edge: 0xB8B3A8,
     plate: 0xFAF9F6,
     plate_line: 0xE3E0D8,
     well: 0xEFECE6,
     field_edge: 0xCFCBC1,
     ink: 0x1B1A18,
     ink_2: 0x646058,
-    ink_3: 0x979389,
+    ink_3: 0x7A766E,
     ink_on_ink: 0xFAF9F6,
     line_shell: 0xE3E0D8,
     signal: 0xC24E27,
@@ -108,6 +106,12 @@ pub static PAPER_THEME: Theme = Theme {
     tint_loom: 0xEEECF8,
     tint_verdigris: 0xE6F2EC,
     tint_rose: 0xF9E8E7,
+    terminal_bg: 0xFAF9F6,
+    terminal_fg: 0x1B1A18,
+    terminal_ansi: [
+        0x282522, 0xAA392D, 0x527033, 0x966517, 0x335F97, 0x80558F, 0x35716E, 0xD1C8BA, 0x777069,
+        0xC85045, 0x668946, 0xA57827, 0x4977AE, 0x9565A7, 0x498C87, 0xFFFBF3,
+    ],
 };
 
 /// Obsidian Slate: crisp high-contrast darkroom studio.
@@ -115,13 +119,15 @@ pub static GRAPHITE: Theme = Theme {
     dark: true,
     shell: 0x131316,
     canvas_ground: 0x151519,
+    canvas_dot: 0x2B2B33,
+    canvas_edge: 0x4A4A56,
     plate: 0x18181C,
     plate_line: 0x27272E,
     well: 0x1F1F25,
     field_edge: 0x383842,
     ink: 0xECEBE8,
     ink_2: 0x94939C,
-    ink_3: 0x62616B,
+    ink_3: 0x767580,
     ink_on_ink: 0x141417,
     line_shell: 0x27272E,
     signal: 0xE07A52,
@@ -139,6 +145,12 @@ pub static GRAPHITE: Theme = Theme {
     tint_loom: 0x232033,
     tint_verdigris: 0x182822,
     tint_rose: 0x2E1C1C,
+    terminal_bg: 0x141418,
+    terminal_fg: 0xECEBE8,
+    terminal_ansi: [
+        0x27272E, 0xE06C62, 0x7EC699, 0xE5B567, 0x7AA6DA, 0xB898E8, 0x6EC6C2, 0xD4D3DC, 0x6E6D78,
+        0xF0877E, 0x98D8AF, 0xF2C97D, 0x96BCEB, 0xCCB0F5, 0x8ADBD7, 0xF7F6F2,
+    ],
 };
 
 pub fn color(hex: u32) -> Hsla {
@@ -180,5 +192,31 @@ pub fn plugin_cat(id: &str) -> Cat {
         crate::timeline::ID => Cat::Slate,
         crate::writer::ID => Cat::Lilac,
         _ => Cat::Charcoal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn relative_luminance(hex: u32) -> f32 {
+        let r = ((hex >> 16) & 0xFF) as f32 / 255.0;
+        let g = ((hex >> 8) & 0xFF) as f32 / 255.0;
+        let b = (hex & 0xFF) as f32 / 255.0;
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    #[test]
+    fn light_and_dark_themes_maintain_high_text_and_terminal_contrast() {
+        assert!(!PAPER_THEME.dark);
+        assert!(GRAPHITE.dark);
+        assert!(relative_luminance(PAPER_THEME.plate) > 0.9);
+        assert!(relative_luminance(PAPER_THEME.ink) < 0.2);
+        assert!(relative_luminance(GRAPHITE.plate) < 0.15);
+        assert!(relative_luminance(GRAPHITE.ink) > 0.85);
+        assert!(relative_luminance(GRAPHITE.terminal_bg) < 0.15);
+        assert!(relative_luminance(GRAPHITE.terminal_fg) > 0.85);
+        assert!(relative_luminance(PAPER_THEME.terminal_bg) > 0.9);
+        assert!(relative_luminance(PAPER_THEME.terminal_fg) < 0.2);
     }
 }

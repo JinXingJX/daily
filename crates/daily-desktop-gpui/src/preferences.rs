@@ -4,18 +4,33 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
+const PREFERENCES_FILE: &str = "desktop-preferences.json";
 const WINDOW_STATE: &str = "gpui-window-state.json";
+const WINDOW_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
     pub theme: String,
     pub sidebar_width: f32,
     pub sidebar_collapsed: bool,
 }
 
-#[derive(Deserialize)]
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: "light".into(),
+            sidebar_width: 212.,
+            sidebar_collapsed: false,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
 struct PreferenceExport {
     version: u32,
     preferences: HashMap<String, String>,
@@ -23,10 +38,14 @@ struct PreferenceExport {
 
 impl Preferences {
     pub fn load() -> Self {
-        let stored = data_dirs()
-            .into_iter()
+        Self::load_from(&data_dirs())
+    }
+
+    fn load_from(dirs: &[PathBuf]) -> Self {
+        let stored = dirs
+            .iter()
             .find_map(|dir| {
-                read::<PreferenceExport>(&dir.join("desktop-preferences.json"))
+                read::<PreferenceExport>(&dir.join(PREFERENCES_FILE))
                     .filter(|export| export.version == 1)
             })
             .map(|export| export.preferences)
@@ -46,6 +65,83 @@ impl Preferences {
                 .get("daily:sidebar-collapsed")
                 .is_some_and(|value| value == "true"),
         }
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let Some(root) = data_dirs().into_iter().next() else {
+            return Ok(());
+        };
+        self.save_to(&root)
+    }
+
+    fn save_to(&self, root: &Path) -> Result<(), String> {
+        let path = root.join(PREFERENCES_FILE);
+        let mut stored = read::<PreferenceExport>(&path)
+            .filter(|export| export.version == 1)
+            .map(|export| export.preferences)
+            .unwrap_or_default();
+        stored.insert("daily:theme".into(), self.theme.clone());
+        stored.insert(
+            "daily:sidebar-width".into(),
+            format!("{:.0}", self.sidebar_width.clamp(180., 320.)),
+        );
+        stored.insert(
+            "daily:sidebar-collapsed".into(),
+            if self.sidebar_collapsed {
+                "true"
+            } else {
+                "false"
+            }
+            .into(),
+        );
+        let export = PreferenceExport {
+            version: 1,
+            preferences: stored,
+        };
+        atomic_write_json(root, &path, &export)
+    }
+}
+
+/// Coalesces frequent window resize/move updates and persists them off the UI thread.
+#[derive(Clone)]
+pub struct WindowStateSaver {
+    sender: mpsc::UnboundedSender<(PathBuf, WindowBounds)>,
+}
+
+impl WindowStateSaver {
+    pub fn new(background: &Handle) -> Self {
+        let (sender, mut receiver) = mpsc::unbounded_channel::<(PathBuf, WindowBounds)>();
+        background.spawn(async move {
+            while let Some(mut pending) = receiver.recv().await {
+                let deadline = tokio::time::Instant::now() + WINDOW_SAVE_DEBOUNCE;
+                loop {
+                    tokio::select! {
+                        next = receiver.recv() => match next {
+                            Some(update) => pending = update,
+                            None => break,
+                        },
+                        _ = tokio::time::sleep_until(deadline) => break,
+                    }
+                }
+                let (workspace, bounds) = pending;
+                let result =
+                    tokio::task::spawn_blocking(move || remember_window(&workspace, bounds)).await;
+                match result {
+                    Ok(Err(error)) => {
+                        crate::log::warn("preferences", "remember_window failed", error)
+                    }
+                    Err(error) => {
+                        crate::log::warn("preferences", "remember_window task failed", error)
+                    }
+                    Ok(Ok(())) => {}
+                }
+            }
+        });
+        Self { sender }
+    }
+
+    pub fn schedule(&self, workspace: PathBuf, bounds: WindowBounds) {
+        let _ = self.sender.send((workspace, bounds));
     }
 }
 
@@ -164,9 +260,13 @@ pub fn remember_window(workspace: &Path, bounds: WindowBounds) -> Result<(), Str
         last_active: Some(workspace.to_path_buf()),
         windows,
     };
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let temporary = tempfile::NamedTempFile::new_in(&root).map_err(|error| error.to_string())?;
-    serde_json::to_writer(temporary.as_file(), &state).map_err(|error| error.to_string())?;
+    atomic_write_json(&root, &path, &state)
+}
+
+fn atomic_write_json<T: Serialize>(root: &Path, path: &Path, value: &T) -> Result<(), String> {
+    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let temporary = tempfile::NamedTempFile::new_in(root).map_err(|error| error.to_string())?;
+    serde_json::to_writer(temporary.as_file(), value).map_err(|error| error.to_string())?;
     temporary.persist(path).map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -227,6 +327,39 @@ mod tests {
         assert_eq!(
             load_window_state(&dirs).unwrap().last_active,
             Some("native".into())
+        );
+    }
+
+    #[test]
+    fn preferences_round_trip_and_preserve_unknown_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join(PREFERENCES_FILE),
+            serde_json::json!({
+                "version": 1,
+                "preferences": {
+                    "daily:theme": "light",
+                    "custom:keep": "preserved"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let prefs = Preferences {
+            theme: "dark".into(),
+            sidebar_width: 264.,
+            sidebar_collapsed: true,
+        };
+        prefs.save_to(temp.path()).unwrap();
+
+        let reloaded = Preferences::load_from(&[temp.path().to_owned()]);
+        assert_eq!(reloaded, prefs);
+
+        let raw: PreferenceExport = read(&temp.path().join(PREFERENCES_FILE)).unwrap();
+        assert_eq!(
+            raw.preferences.get("custom:keep").map(String::as_str),
+            Some("preserved")
         );
     }
 }

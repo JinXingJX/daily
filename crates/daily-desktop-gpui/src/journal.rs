@@ -561,7 +561,7 @@ impl Render for Journal {
                                 .font_family(theme::MONO)
                                 .text_size(px(11.))
                                 .line_height(px(16.))
-                                .text_color(rgb(theme::PAPER_INK_3))
+                                .text_color(rgb(ui::t().ink_3))
                                 .child(entry.date.clone()),
                         )
                         .child(

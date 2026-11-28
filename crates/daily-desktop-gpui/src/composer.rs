@@ -424,11 +424,7 @@ impl Composer {
         let font_size = style.font_size.to_pixels(window.rem_size());
         self.font = Some((font.clone(), font_size));
         let t = crate::ui::t();
-        let (ink, hint) = if self.on_paper {
-            (crate::theme::PAPER_INK, crate::theme::PAPER_INK_3)
-        } else {
-            (t.ink, t.ink_2)
-        };
+        let (ink, hint) = (t.ink, if self.on_paper { t.ink_3 } else { t.ink_2 });
         let cursor = self.selected.end;
         let empty = self.text.is_empty();
         let cursor_color = crate::theme::color(ink);

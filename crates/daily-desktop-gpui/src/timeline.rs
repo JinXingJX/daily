@@ -290,6 +290,7 @@ impl Timeline {
     }
 
     fn detail(&self, event: &Event, cx: &Context<Self>) -> impl IntoElement {
+        let t = ui::t();
         let id = event.id.clone();
         let (word, color) = event_state(&event.status);
         let section = |title: &'static str, text: String| {
@@ -303,7 +304,7 @@ impl Timeline {
                         .text_size(px(11.))
                         .line_height(px(16.))
                         .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(theme::PAPER_INK_3))
+                        .text_color(rgb(t.ink_3))
                         .child(title),
                 )
                 .child(div().text_size(px(14.)).line_height(px(24.)).child(text))
@@ -342,7 +343,7 @@ impl Timeline {
                             .font_family(theme::MONO)
                             .text_size(px(12.))
                             .line_height(px(20.))
-                            .text_color(rgb(theme::PAPER_INK_3))
+                            .text_color(rgb(t.ink_3))
                             .child(format!(
                                 "{} · {} · {}",
                                 event_time(event),
@@ -363,7 +364,7 @@ impl Timeline {
                         view.child(
                             div()
                                 .text_size(px(13.))
-                                .text_color(rgb(theme::PAPER_ERROR))
+                                .text_color(rgb(t.status_error))
                                 .child(reason),
                         )
                     })
@@ -376,7 +377,7 @@ impl Timeline {
                                 .pt(px(16.))
                                 .border_t(px(1.5))
                                 .border_dashed()
-                                .border_color(rgb(theme::PAPER_LINE_STRONG))
+                                .border_color(rgb(t.field_edge))
                                 .flex()
                                 .flex_col()
                                 .gap(px(12.))
@@ -409,13 +410,14 @@ impl Timeline {
 }
 
 fn high_impact() -> gpui::Div {
+    let t = ui::t();
     div()
         .flex_none()
         .px(px(8.))
         .py(px(2.))
         .rounded(px(8.))
-        .bg(rgb(theme::PAPER_TINT_SIGNAL))
-        .text_color(rgb(theme::PAPER_SIGNAL_INK))
+        .bg(rgb(t.tint_signal))
+        .text_color(rgb(t.signal_ink))
         .font_family(theme::MONO)
         .text_size(px(11.))
         .line_height(px(16.))
@@ -424,13 +426,14 @@ fn high_impact() -> gpui::Div {
 }
 
 fn event_state(status: &str) -> (&'static str, u32) {
+    let t = ui::t();
     match status {
-        "waiting" => ("WAITING", theme::PAPER_PENDING),
-        "analyzing" => ("ANALYZING", theme::PAPER_ONLINE),
-        "completed" => ("DONE", theme::PAPER_ONLINE),
-        "failed" => ("ERROR", theme::PAPER_ERROR),
-        "dismissed" => ("DISMISSED", theme::PAPER_INK_3),
-        _ => ("SCHEDULED", theme::PAPER_INK_3),
+        "waiting" => ("WAITING", t.status_pending),
+        "analyzing" => ("ANALYZING", t.status_online),
+        "completed" => ("DONE", t.status_online),
+        "failed" => ("ERROR", t.status_error),
+        "dismissed" => ("DISMISSED", t.ink_3),
+        _ => ("SCHEDULED", t.ink_3),
     }
 }
 
@@ -523,12 +526,7 @@ impl Render for Timeline {
                                     .items_center()
                                     .gap(px(10.))
                                     .when(event.status == "analyzing", |row| {
-                                        row.child(ui::belt(
-                                            SharedString::from(format!("belt-{id}")),
-                                            Cat::Slate,
-                                            16.,
-                                            16.,
-                                        ))
+                                        row.child(ui::cat_square(Cat::Slate, 10.))
                                     })
                                     .child(
                                         div()
@@ -556,7 +554,7 @@ impl Render for Timeline {
                                                             .font_family(theme::MONO)
                                                             .text_size(px(11.))
                                                             .line_height(px(16.))
-                                                            .text_color(rgb(theme::PAPER_INK_3))
+                                                            .text_color(rgb(t.ink_3))
                                                             .child(short_time(event)),
                                                     )
                                                     .when(event.impact == "high", |row| {
@@ -708,6 +706,7 @@ fn event_impact(impact: &str) -> &'static str {
 }
 
 fn evidence_row(label: &str, link: &str) -> gpui::Div {
+    let t = ui::t();
     let url = url::Url::parse(link).ok().filter(|url| {
         matches!(url.scheme(), "http" | "https")
             && url.host().is_some()
@@ -719,7 +718,7 @@ fn evidence_row(label: &str, link: &str) -> gpui::Div {
         .line_height(px(20.))
         .child(label.to_owned())
         .when_some(url, |view, url| {
-            view.text_color(rgb(theme::PAPER_SIGNAL_INK))
+            view.text_color(rgb(t.signal_ink))
                 .underline()
                 .cursor_pointer()
                 .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {

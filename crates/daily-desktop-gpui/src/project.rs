@@ -177,21 +177,14 @@ impl Render for ProjectView {
         }
         match &self.page {
             Some(Page::Folder(folder)) => {
-                content = content.child(
-                    div()
-                        .pb(px(8.))
-                        .child(ui::mono(format!("/{}", folder.relative_path))),
-                );
-                if !folder.relative_path.is_empty() {
-                    let path = folder
-                        .relative_path
-                        .rsplit_once('/')
-                        .map_or(String::new(), |(parent, _)| parent.into());
+                let display_path = format_relative_dir(&folder.relative_path);
+                content = content.child(div().pb(px(8.)).child(ui::mono(display_path)));
+                if let Some(parent) = parent_relative_path(&folder.relative_path) {
                     content = content.child(link(
                         "parent-folder",
                         "‹ 上一级",
                         cx.listener(move |this, _, _, cx| {
-                            this.navigate(path.clone(), true, false, cx)
+                            this.navigate(parent.clone(), true, false, cx)
                         }),
                     ));
                 }
@@ -356,6 +349,36 @@ impl Render for ProjectView {
     }
 }
 
+fn normalize_relative_path(path: &str) -> &str {
+    let trimmed = path.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        ""
+    } else {
+        trimmed.strip_prefix("./").unwrap_or(trimmed)
+    }
+}
+
+fn format_relative_dir(path: &str) -> String {
+    let normalized = normalize_relative_path(path);
+    if normalized.is_empty() {
+        "/".into()
+    } else {
+        format!("/{normalized}")
+    }
+}
+
+fn parent_relative_path(path: &str) -> Option<String> {
+    let normalized = normalize_relative_path(path);
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(
+        normalized
+            .rsplit_once('/')
+            .map_or_else(String::new, |(parent, _)| parent.into()),
+    )
+}
+
 fn code_preview(
     text: &str,
     truncated: bool,
@@ -363,35 +386,20 @@ fn code_preview(
     agent_watching: bool,
 ) -> impl IntoElement {
     let t = ui::t();
-    let mut rows = div()
-        .p(px(10.))
-        .rounded(px(4.))
-        .bg(rgb(t.well))
-        .border_1()
-        .border_color(if agent_watching {
-            theme::color(t.loom_active)
-        } else {
-            theme::color(t.line_shell)
-        })
-        .font_family(theme::MONO)
-        .text_size(px(12.))
-        .line_height(px(19.))
-        .flex()
-        .flex_col();
+    let mut rows = ui::code_box(if agent_watching {
+        t.loom_active
+    } else {
+        t.line_shell
+    })
+    .p(px(10.))
+    .text_size(px(12.))
+    .line_height(px(19.));
 
     for (idx, line) in text.lines().take(600).enumerate() {
         let (row_bg, text_color) = if is_diff {
-            if line.starts_with('+') && !line.starts_with("+++") {
-                (Some(rgb(t.tint_verdigris)), rgb(t.datum_verdigris))
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                (Some(rgb(t.tint_rose)), rgb(t.ghost_rose))
-            } else if line.starts_with("@@") {
-                (Some(rgb(t.tint_loom)), rgb(t.loom_active))
-            } else {
-                (None, rgb(t.ink))
-            }
+            ui::diff_line_colors(t, line, t.ink)
         } else {
-            (None, rgb(t.ink))
+            (None, t.ink)
         };
 
         rows = rows.child(
@@ -400,7 +408,7 @@ fn code_preview(
                 .gap(px(12.))
                 .px(px(6.))
                 .rounded(px(4.))
-                .when_some(row_bg, |el, bg| el.bg(bg))
+                .when_some(row_bg, |el, bg| el.bg(rgb(bg)))
                 .child(
                     div()
                         .w(px(32.))
@@ -412,7 +420,7 @@ fn code_preview(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_color(text_color)
+                        .text_color(rgb(text_color))
                         .child(line.to_owned()),
                 ),
         );
@@ -421,4 +429,20 @@ fn code_preview(
     rows.when(truncated, |view| {
         view.child(div().pt(px(8.)).child(ui::label("TRUNCATED · 预览已截断")))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_relative_dir, parent_relative_path};
+
+    #[test]
+    fn root_relative_paths_render_slash_without_parent_navigation() {
+        assert_eq!(format_relative_dir(""), "/");
+        assert_eq!(format_relative_dir("."), "/");
+        assert_eq!(parent_relative_path(""), None);
+        assert_eq!(parent_relative_path("."), None);
+        assert_eq!(format_relative_dir("./src/ui"), "/src/ui");
+        assert_eq!(parent_relative_path("src"), Some(String::new()));
+        assert_eq!(parent_relative_path("src/ui"), Some("src".into()));
+    }
 }

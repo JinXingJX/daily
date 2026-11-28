@@ -8,6 +8,7 @@ mod execution_trace;
 mod extension;
 mod inbox;
 mod journal;
+mod log;
 mod plugin_host;
 mod preferences;
 mod project;
@@ -105,13 +106,15 @@ fn open_workspace(
             ..Default::default()
         },
         move |window, cx| {
+            let window_saver = preferences::WindowStateSaver::new(&background);
             let entity = cx.new(|cx| {
                 if let Some(path) = &workspace {
-                    let _ = preferences::remember_window(path, window.window_bounds());
+                    window_saver.schedule(path.clone(), window.window_bounds());
                 }
-                cx.observe_window_bounds(window, |view: &mut Daily, window, _| {
+                let bounds_saver = window_saver.clone();
+                cx.observe_window_bounds(window, move |view: &mut Daily, window, _| {
                     if let Some(path) = view.workspace() {
-                        let _ = preferences::remember_window(path, window.window_bounds());
+                        bounds_saver.schedule(path.to_path_buf(), window.window_bounds());
                     }
                 })
                 .detach();
@@ -125,6 +128,6 @@ fn open_workspace(
             entity
         },
     ) {
-        eprintln!("Could not open Daily: {error}");
+        log::error("window", "Could not open Daily window", error);
     }
 }
