@@ -401,12 +401,7 @@ pub fn save_harness_config(
     input: SaveHarnessConfigInput,
 ) -> Result<LoadedSettings, String> {
     let config = input.config.normalized();
-    if config.id.len() > 64
-        || !config
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if !crate::util::valid_slug_id(&config.id) {
         return Err(
             "Harness id must be 1-64 ASCII letters, digits, hyphens, or underscores.".into(),
         );

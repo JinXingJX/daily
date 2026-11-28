@@ -186,12 +186,9 @@ impl ModelAuthConfig {
 
 fn kind_slug(kind: ModelProviderKind) -> String {
     match kind {
-        ModelProviderKind::OpenAiCompatible => "openai",
-        ModelProviderKind::AnthropicMessages => "anthropic",
-        ModelProviderKind::GeminiApi => "gemini",
-        ModelProviderKind::CodexApiKey => "codex-api",
         ModelProviderKind::CodexLogin => DEFAULT_CODEX_AUTH_CONFIG_ID,
         ModelProviderKind::AntigravityLogin => DEFAULT_ANTIGRAVITY_AUTH_CONFIG_ID,
+        other => other.slug(),
     }
     .to_string()
 }

@@ -347,9 +347,7 @@ pub(super) async fn prepare_session_conversation(
         .as_ref()
         .map(|summary| summary.content.clone());
     let view_id = format!("{}-compaction", link.entry_id);
-    let adapter = adapter_for(model.provider_kind);
-    match compaction::summarize(http, adapter.as_ref(), model, previous.as_deref(), &history).await
-    {
+    match compaction::summarize(http, model, previous.as_deref(), &history).await {
         Ok(content) => {
             let session = with_sessions(state, plugin_id, |store, _| {
                 let mut session = store.load(&link.session_id)?;

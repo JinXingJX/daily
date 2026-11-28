@@ -211,11 +211,7 @@ fn supported_schema(schema: &Value) -> bool {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'-')
+    crate::util::valid_slug_id(id)
 }
 
 pub(crate) fn ready(store: &AgentStore, owner: &str, input: Value) -> Result<Value, String> {

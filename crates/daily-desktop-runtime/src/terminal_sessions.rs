@@ -40,20 +40,8 @@ pub(crate) fn remember(root: &Path, entry: SavedTerminal) -> Result<(), String> 
 }
 
 pub(crate) fn create_claude_id() -> Result<String, String> {
-    use std::fmt::Write;
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| format!("Could not create terminal session id: {error}"))?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let mut id = String::with_capacity(36);
-    for (index, byte) in bytes.into_iter().enumerate() {
-        if [4, 6, 8, 10].contains(&index) {
-            id.push('-');
-        }
-        write!(id, "{byte:02x}").expect("infallible string write");
-    }
-    Ok(id)
+    crate::util::new_uuid_v4()
+        .map_err(|error| format!("Could not create terminal session id: {error}"))
 }
 
 pub(crate) fn validate_session_id(value: &str) -> bool {

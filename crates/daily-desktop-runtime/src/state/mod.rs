@@ -20,10 +20,9 @@ pub(crate) mod sessions;
 mod tests;
 pub(crate) mod workspace_tree;
 
-pub(crate) const APP_DIR_NAME: &str = ".daily";
+pub(crate) use crate::limits::{APP_PRIVATE_DIR_NAME as APP_DIR_NAME, MAX_TURN_IMAGES};
 pub(crate) const WORKSPACE_FILE_NAME: &str = "workspace.json";
 pub(crate) const SESSIONS_DIR_NAME: &str = "sessions";
-pub(crate) const MAX_TURN_IMAGES: usize = 4;
 pub(crate) const MAX_STATE_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_WORKSPACE_NODES: usize = 10_000;
 pub(crate) const MAX_AGENT_APPS: usize = 100;

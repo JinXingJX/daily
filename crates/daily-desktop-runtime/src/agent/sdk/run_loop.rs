@@ -1,23 +1,17 @@
 //! Compatibility adapter: desktop configuration is resolved before entering the SDK.
 use super::*;
-use crate::model::{
-    adapter_for, complete_with_retry, ModelCompletionRequest, ModelCompletionResponse, ModelError,
-};
+use crate::model::{ModelCompletionRequest, ModelCompletionResponse, ModelError};
+use daily_agent_providers::ProviderModel;
 
-pub(crate) struct DesktopModel<'a> {
-    pub http: &'a Client,
-    pub config: &'a ModelConfig,
-    pub adapter: &'a dyn ModelAdapter,
-    pub session_id: Option<u64>,
-    pub turn_id: Option<u64>,
+struct CustomDesktopAdapter {
+    adapter: Arc<dyn ModelAdapter>,
+    desktop_config: ModelConfig,
 }
 
 #[async_trait::async_trait]
-impl daily_agent_core::model::Model for DesktopModel<'_> {
-    fn identity(&self) -> daily_agent_core::model::ModelIdentity {
-        let mut config = self.config.provider_config();
-        config.provider_kind = self.adapter.kind();
-        daily_agent_providers::model_identity(&config)
+impl daily_agent_providers::ModelAdapter for CustomDesktopAdapter {
+    fn kind(&self) -> ModelProviderKind {
+        self.adapter.kind()
     }
     fn supports_images(&self) -> bool {
         self.adapter.supports_images()
@@ -25,82 +19,48 @@ impl daily_agent_core::model::Model for DesktopModel<'_> {
     fn supports_streaming(&self) -> bool {
         self.adapter.supports_streaming()
     }
+    fn retries_internally(&self) -> bool {
+        self.adapter.retries_internally()
+    }
     async fn complete(
         &self,
-        request: &daily_agent_core::model::ModelCompletionRequest,
+        http: &Client,
+        _config: &daily_agent_providers::ModelConfig,
+        request: &ModelCompletionRequest,
         on_chunk: Option<
             &mut (dyn FnMut(daily_agent_core::model::ModelStreamChunk) -> Result<(), String>
                       + Send),
         >,
     ) -> Result<ModelCompletionResponse, ModelError> {
-        // Summaries historically ran outside the chat turn's provider correlation context.
-        let (session_id, turn_id) =
-            if request.purpose == daily_agent_core::model::ModelRequestPurpose::ContextCompaction {
-                (None, None)
-            } else {
-                (self.session_id, self.turn_id)
-            };
-        complete_with_retry(
-            self.adapter,
-            self.http,
-            self.config,
-            &ModelCompletionRequest {
-                messages: request.messages.clone(),
-                temperature: request.temperature,
-                max_output_tokens: request.max_output_tokens,
-                tools: request.tools.clone(),
-                tool_choice: request.tool_choice,
-                session_id,
-                turn_id,
-                request_name: request.request_name.clone(),
-            },
-            on_chunk,
-        )
-        .await
+        self.adapter
+            .complete(http, &self.desktop_config, request, on_chunk)
+            .await
     }
 }
 
-struct OwnedDesktopModel {
+pub(crate) fn build_provider_model(
     http: Client,
     config: ModelConfig,
-    adapter: Arc<dyn ModelAdapter>,
+    custom_adapter: Option<Arc<dyn ModelAdapter>>,
     session_id: Option<u64>,
     turn_id: Option<u64>,
-}
-
-#[async_trait::async_trait]
-impl daily_agent_core::model::Model for OwnedDesktopModel {
-    fn identity(&self) -> daily_agent_core::model::ModelIdentity {
-        self.borrowed().identity()
-    }
-    fn supports_images(&self) -> bool {
-        self.adapter.supports_images()
-    }
-    fn supports_streaming(&self) -> bool {
-        self.adapter.supports_streaming()
-    }
-    async fn complete(
-        &self,
-        request: &daily_agent_core::model::ModelCompletionRequest,
-        on_chunk: Option<
-            &mut (dyn FnMut(daily_agent_core::model::ModelStreamChunk) -> Result<(), String>
-                      + Send),
-        >,
-    ) -> Result<ModelCompletionResponse, ModelError> {
-        self.borrowed().complete(request, on_chunk).await
-    }
-}
-
-impl OwnedDesktopModel {
-    fn borrowed(&self) -> DesktopModel<'_> {
-        DesktopModel {
-            http: &self.http,
-            config: &self.config,
-            adapter: self.adapter.as_ref(),
-            session_id: self.session_id,
-            turn_id: self.turn_id,
+) -> Arc<dyn daily_agent_core::model::Model> {
+    let mut provider_config = config.provider_config();
+    let model = match custom_adapter {
+        Some(adapter) => {
+            provider_config.provider_kind = adapter.kind();
+            ProviderModel::with_adapter(
+                http,
+                provider_config,
+                Arc::new(CustomDesktopAdapter {
+                    adapter,
+                    desktop_config: config,
+                }),
+            )
         }
-    }
+        None => ProviderModel::new(http, provider_config),
+    };
+    Arc::new(model.with_request_context(session_id, turn_id))
 }
 
 impl AgentTask {
@@ -108,9 +68,13 @@ impl AgentTask {
         self,
         http: &Client,
     ) -> Result<(daily_agent_core::AgentTask, Option<AgentTaskOutcome>), AgentError> {
-        let adapter = self
-            .model_adapter
-            .unwrap_or_else(|| Arc::from(adapter_for(self.model.provider_kind)));
+        let model = build_provider_model(
+            http.clone(),
+            self.model,
+            self.model_adapter,
+            self.session_id,
+            self.turn_id,
+        );
         let mut task = daily_agent_core::AgentTask {
             execution: self.execution.unwrap_or_else(|| {
                 daily_agent_core::RunContext::new(self.name.clone(), Default::default())
@@ -121,13 +85,7 @@ impl AgentTask {
             },
             agent_definitions: self.agent_definitions,
             pending_round: None,
-            model: Arc::new(OwnedDesktopModel {
-                http: http.clone(),
-                config: self.model,
-                adapter,
-                session_id: self.session_id,
-                turn_id: self.turn_id,
-            }),
+            model,
             name: self.name,
             system_prompt: self.system_prompt,
             user_prompt: self.user_prompt,
@@ -296,13 +254,13 @@ pub(super) fn build_task_messages(
 ) -> Vec<ModelMessage> {
     let mut input = daily_agent_core::AgentTask::new(
         task.name.clone(),
-        Arc::new(OwnedDesktopModel {
-            http: Client::new(),
-            config: task.model.clone(),
-            adapter: Arc::from(adapter_for(task.model.provider_kind)),
-            session_id: task.session_id,
-            turn_id: task.turn_id,
-        }),
+        build_provider_model(
+            Client::new(),
+            task.model.clone(),
+            None,
+            task.session_id,
+            task.turn_id,
+        ),
         task.user_prompt.clone(),
     );
     input.system_prompt = task.system_prompt.clone();

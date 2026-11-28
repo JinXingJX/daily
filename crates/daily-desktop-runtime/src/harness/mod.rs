@@ -493,28 +493,7 @@ pub(crate) fn resolve_executable(command: &str) -> Option<PathBuf> {
         return is_executable_file(&expanded).then_some(expanded);
     }
 
-    let mut search_dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).collect())
-        .unwrap_or_default();
-
-    if let Some(home) = crate::util::home_dir() {
-        for extra in [
-            home.join(".local/bin"),
-            home.join(".cargo/bin"),
-            home.join(".npm-global/bin"),
-            home.join(".bun/bin"),
-        ] {
-            if !search_dirs.contains(&extra) {
-                search_dirs.push(extra);
-            }
-        }
-    }
-    for system_dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        let path = PathBuf::from(system_dir);
-        if !search_dirs.contains(&path) {
-            search_dirs.push(path);
-        }
-    }
+    let search_dirs = crate::util::augmented_path_dirs();
 
     for dir in search_dirs {
         let candidate = dir.join(trimmed);

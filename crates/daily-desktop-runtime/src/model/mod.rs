@@ -3,7 +3,6 @@ pub mod types;
 
 use async_trait::async_trait;
 use reqwest::Client;
-use std::time::Duration;
 
 pub use daily_agent_core::model::{ModelError, ModelErrorKind};
 pub use types::{
@@ -49,10 +48,6 @@ pub fn adapter_for(kind: ModelProviderKind) -> Box<dyn ModelAdapter> {
     Box::new(DesktopAdapter(daily_agent_providers::adapter_for(kind)))
 }
 
-const MAX_ATTEMPTS: usize = 3;
-const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
-
 /// Runs `request` on the configured provider, retrying transient failures.
 pub async fn complete_model(
     http: &Client,
@@ -60,55 +55,61 @@ pub async fn complete_model(
     request: &ModelCompletionRequest,
     on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
 ) -> Result<ModelCompletionResponse, ModelError> {
-    let adapter = adapter_for(config.provider_kind);
-    complete_with_retry(adapter.as_ref(), http, config, request, on_chunk).await
+    daily_agent_providers::complete_model(http, &config.provider_config(), request, on_chunk).await
 }
 
-/// Runs `request` on `adapter`. Rate limits, overloads, timeouts, network and server errors
-/// are retried with backoff, but only while nothing has been streamed to the caller: replaying
-/// a request after partial output would duplicate it.
+/// Runs `request` on `adapter`, delegating retry and backoff policy to `daily-agent-providers`.
 pub async fn complete_with_retry(
     adapter: &dyn ModelAdapter,
     http: &Client,
     config: &ModelConfig,
     request: &ModelCompletionRequest,
-    mut on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
+    on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
 ) -> Result<ModelCompletionResponse, ModelError> {
-    if adapter.retries_internally() {
-        return adapter.complete(http, config, request, on_chunk).await;
+    struct BorrowedDesktopAdapter<'a> {
+        adapter: &'a dyn ModelAdapter,
+        desktop_config: &'a ModelConfig,
     }
-    let mut attempt = 0;
-    loop {
-        let mut streamed = false;
-        let result = match on_chunk.as_mut() {
-            Some(callback) => {
-                let mut forward = |chunk: ModelStreamChunk| {
-                    streamed = true;
-                    callback(chunk)
-                };
-                adapter
-                    .complete(http, config, request, Some(&mut forward))
-                    .await
-            }
-            None => adapter.complete(http, config, request, None).await,
-        };
-        let error = match result {
-            Ok(response) => return Ok(response),
-            Err(error) => error,
-        };
-        let delay = error
-            .retry_after
-            .unwrap_or(RETRY_BASE_DELAY * 2u32.pow(attempt as u32));
-        if !error.is_retryable()
-            || streamed
-            || attempt + 1 >= MAX_ATTEMPTS
-            || delay > MAX_RETRY_DELAY
-        {
-            return Err(error);
+
+    #[async_trait]
+    impl daily_agent_providers::ModelAdapter for BorrowedDesktopAdapter<'_> {
+        fn kind(&self) -> ModelProviderKind {
+            self.adapter.kind()
         }
-        tokio::time::sleep(delay).await;
-        attempt += 1;
+        fn supports_images(&self) -> bool {
+            self.adapter.supports_images()
+        }
+        fn supports_streaming(&self) -> bool {
+            self.adapter.supports_streaming()
+        }
+        fn retries_internally(&self) -> bool {
+            self.adapter.retries_internally()
+        }
+        async fn complete(
+            &self,
+            http: &Client,
+            _config: &daily_agent_providers::ModelConfig,
+            request: &ModelCompletionRequest,
+            on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
+        ) -> Result<ModelCompletionResponse, ModelError> {
+            self.adapter
+                .complete(http, self.desktop_config, request, on_chunk)
+                .await
+        }
     }
+
+    let bridge = BorrowedDesktopAdapter {
+        adapter,
+        desktop_config: config,
+    };
+    daily_agent_providers::complete_with_retry(
+        &bridge,
+        http,
+        &config.provider_config(),
+        request,
+        on_chunk,
+    )
+    .await
 }
 
 #[cfg(test)]

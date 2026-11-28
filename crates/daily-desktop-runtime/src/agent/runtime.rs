@@ -479,13 +479,7 @@ fn format_memory_for_prompt(memory: &[WorkingMemoryItem]) -> String {
 }
 
 fn compact_text(input: &str, limit: usize) -> String {
-    let trimmed = input.trim();
-    if trimmed.chars().count() <= limit {
-        return trimmed.to_string();
-    }
-
-    let snippet = trimmed.chars().take(limit).collect::<String>();
-    format!("{snippet}...")
+    crate::util::compact_text(input, limit)
 }
 
 #[cfg(test)]

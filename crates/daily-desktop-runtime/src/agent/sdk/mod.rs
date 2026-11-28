@@ -339,15 +339,6 @@ impl AgentTaskEvent {
 }
 
 fn provider_kind_from_identity(identity: &str, fallback: ModelProviderKind) -> ModelProviderKind {
-    [
-        ModelProviderKind::OpenAiCompatible,
-        ModelProviderKind::AnthropicMessages,
-        ModelProviderKind::GeminiApi,
-        ModelProviderKind::CodexApiKey,
-        ModelProviderKind::CodexLogin,
-        ModelProviderKind::AntigravityLogin,
-    ]
-    .into_iter()
-    .find(|kind| kind.label() == identity.split('@').next().unwrap_or(identity))
-    .unwrap_or(fallback)
+    let label = identity.split('@').next().unwrap_or(identity);
+    ModelProviderKind::from_label(label).unwrap_or(fallback)
 }

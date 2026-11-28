@@ -13,7 +13,7 @@ use crate::limits::{
     PLUGIN_RUN_KEEP_RECENT_OBSERVATIONS, PLUGIN_RUN_OBSERVATION_BUDGET_TOKENS,
     PLUGIN_SESSION_CONTEXT_BUDGET_TOKENS, PLUGIN_SESSION_KEEP_RECENT_ENTRIES,
 };
-use crate::model::{adapter_for, ModelConfig, ModelMessage};
+use crate::model::{ModelConfig, ModelMessage};
 use crate::plugins::agent_runs::{AGENT_RUNS, AGENT_TASK_RUNS};
 use crate::plugins::agent_sessions::{
     plan_session_compaction, render_entry, session_conversation, SessionEntry, SessionRole,

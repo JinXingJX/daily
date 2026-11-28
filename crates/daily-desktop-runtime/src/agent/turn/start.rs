@@ -1005,14 +1005,11 @@ async fn fold_chat_history(
     ) else {
         return input;
     };
-    let adapter = crate::model::adapter_for(input.model.provider_kind);
     let previous = input
         .history_summary
         .as_ref()
         .map(|summary| summary.content.as_str());
-    let Ok(content) =
-        agent::compaction::summarize(http, adapter.as_ref(), &input.model, previous, &history)
-            .await
+    let Ok(content) = agent::compaction::summarize(http, &input.model, previous, &history).await
     else {
         return input;
     };

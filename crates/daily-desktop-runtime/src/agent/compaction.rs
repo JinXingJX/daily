@@ -1,24 +1,13 @@
-use crate::agent::sdk::run_loop::DesktopModel;
-use crate::model::{ModelAdapter, ModelConfig};
+use crate::model::ModelConfig;
 pub(crate) use daily_agent_core::compaction::{estimate_tokens, truncate_middle};
+use daily_agent_providers::ProviderModel;
 
 pub(crate) async fn summarize(
     http: &reqwest::Client,
-    adapter: &dyn ModelAdapter,
     model: &ModelConfig,
     previous: Option<&str>,
     history: &str,
 ) -> Result<String, String> {
-    daily_agent_core::compaction::summarize(
-        &DesktopModel {
-            http,
-            adapter,
-            config: model,
-            session_id: None,
-            turn_id: None,
-        },
-        previous,
-        history,
-    )
-    .await
+    let provider = ProviderModel::new(http.clone(), model.provider_config());
+    daily_agent_core::compaction::summarize(&provider, previous, history).await
 }

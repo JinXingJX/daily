@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 
@@ -77,23 +77,7 @@ impl AcpClient {
             .kill_on_drop(true);
 
         // Ensure standard user/Homebrew bin directories are in PATH for shebang scripts.
-        let mut path_entries: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-            .map(|paths| std::env::split_paths(&paths).collect())
-            .unwrap_or_default();
-        if let Some(home) = crate::util::home_dir() {
-            for extra in [home.join(".local/bin"), home.join(".cargo/bin")] {
-                if !path_entries.contains(&extra) {
-                    path_entries.push(extra);
-                }
-            }
-        }
-        for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-            let p = std::path::PathBuf::from(extra);
-            if !path_entries.contains(&p) {
-                path_entries.push(p);
-            }
-        }
-        if let Ok(joined) = std::env::join_paths(path_entries) {
+        if let Ok(joined) = std::env::join_paths(crate::util::augmented_path_dirs()) {
             cmd.env("PATH", joined);
         }
 
@@ -463,27 +447,7 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     buf: &mut Vec<u8>,
     limit: usize,
 ) -> std::io::Result<usize> {
-    let mut total = 0;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return Ok(total);
-        }
-        let newline = available.iter().position(|&b| b == b'\n');
-        let take = newline.map_or(available.len(), |idx| idx + 1);
-        if total.saturating_add(take) > limit {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "ACP JSON-RPC line exceeds size limit",
-            ));
-        }
-        buf.extend_from_slice(&available[..take]);
-        reader.consume(take);
-        total += take;
-        if newline.is_some() {
-            return Ok(total);
-        }
-    }
+    crate::util::read_bounded_line(reader, buf, limit, "ACP JSON-RPC line exceeds size limit").await
 }
 
 /// Parses available models and thinking levels from an ACP `session/new`, `session/resume`,

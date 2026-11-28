@@ -52,14 +52,7 @@ fn model_choices(config: &ModelConfig) -> Value {
 
 /// Whether `model.invoke` can send images to this kind of provider.
 fn accepts_images(kind: ModelProviderKind) -> bool {
-    matches!(
-        kind,
-        ModelProviderKind::OpenAiCompatible
-            | ModelProviderKind::AnthropicMessages
-            | ModelProviderKind::GeminiApi
-            | ModelProviderKind::CodexLogin
-            | ModelProviderKind::CodexApiKey
-    )
+    crate::model::adapter_for(kind).supports_images()
 }
 
 /// Points `config` at the selected provider and model. Unknown providers and models are rejected

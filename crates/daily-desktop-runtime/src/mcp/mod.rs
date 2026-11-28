@@ -1159,9 +1159,14 @@ pub async fn run_mcp_stdio_bridge(url: &str, token: &str) -> Result<(), String> 
 
     loop {
         line.clear();
-        let read = read_bounded_line(&mut reader, &mut line, MAX_STDIO_LINE_BYTES)
-            .await
-            .map_err(|error| format!("MCP stdio read failed: {error}"))?;
+        let read = crate::util::read_bounded_line(
+            &mut reader,
+            &mut line,
+            MAX_STDIO_LINE_BYTES,
+            "MCP stdio frame exceeds size limit",
+        )
+        .await
+        .map_err(|error| format!("MCP stdio read failed: {error}"))?;
         if read == 0 {
             break;
         }
@@ -1244,34 +1249,6 @@ async fn write_stdio_json<W: tokio::io::AsyncWrite + Unpin>(
         .flush()
         .await
         .map_err(|error| format!("MCP stdio flush error: {error}"))
-}
-
-async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut R,
-    buf: &mut Vec<u8>,
-    limit: usize,
-) -> std::io::Result<usize> {
-    let mut total = 0;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return Ok(total);
-        }
-        let newline = available.iter().position(|&b| b == b'\n');
-        let take = newline.map_or(available.len(), |idx| idx + 1);
-        if total.saturating_add(take) > limit {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "MCP stdio frame exceeds size limit",
-            ));
-        }
-        buf.extend_from_slice(&available[..take]);
-        reader.consume(take);
-        total += take;
-        if newline.is_some() {
-            return Ok(total);
-        }
-    }
 }
 
 #[cfg(test)]

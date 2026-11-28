@@ -219,11 +219,7 @@ fn default_edge_kind() -> BoardEdgeKind {
 }
 
 pub(crate) fn valid_board_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    crate::util::valid_slug_id(id)
 }
 
 fn boards_dir(root: &Path) -> Result<PathBuf, String> {
