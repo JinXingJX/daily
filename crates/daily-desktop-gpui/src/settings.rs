@@ -1,18 +1,10 @@
 use crate::composer::Composer;
 use crate::sidecar::Sidecar;
+pub use crate::workspace::Scope;
 use crate::{theme, ui};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString, Window};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
-
-#[derive(Clone, Deserialize)]
-pub struct Scope {
-    pub scope: String,
-    pub path: String,
-    pub content: String,
-    pub editable: bool,
-}
 
 pub struct SettingsEditor {
     client: Sidecar,
@@ -51,6 +43,32 @@ impl SettingsEditor {
                 .scopes
                 .get(self.selected)
                 .is_some_and(|scope| scope.editable && scope.content != self.text.read(cx).text())
+    }
+
+    pub fn sync_scopes(&mut self, scopes: Vec<Scope>, cx: &mut Context<Self>) {
+        if scopes.is_empty() {
+            return;
+        }
+        let dirty = self.has_unsaved_changes(cx);
+        let selected_name = self
+            .scopes
+            .get(self.selected)
+            .map(|scope| scope.scope.clone());
+        self.scopes = scopes;
+        let next_index = selected_name
+            .as_deref()
+            .and_then(|name| self.scopes.iter().position(|scope| scope.scope == name))
+            .unwrap_or(0);
+        self.selected = next_index;
+        if !dirty {
+            if let Some(scope) = self.scopes.get(next_index) {
+                let content = scope.content.clone();
+                if self.text.read(cx).text() != content {
+                    self.text.update(cx, |text, cx| text.set_text(content, cx));
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {

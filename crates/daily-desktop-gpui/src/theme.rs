@@ -164,7 +164,7 @@ pub fn alpha(hex: u32, alpha: f32) -> Hsla {
 }
 
 /// Restrained plugin identity marks (used strictly as small 8-12px squares or subtle 2px accents).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cat {
     Olive,
     Mustard,
@@ -182,16 +182,6 @@ impl Cat {
             Cat::Charcoal => 0x4A4844,
             Cat::Lilac => 0x826CA8,
         }
-    }
-}
-
-pub fn plugin_cat(id: &str) -> Cat {
-    match id {
-        crate::journal::PLUGIN_ID => Cat::Olive,
-        crate::short_drama::ID => Cat::Mustard,
-        crate::timeline::ID => Cat::Slate,
-        crate::writer::ID => Cat::Lilac,
-        _ => Cat::Charcoal,
     }
 }
 

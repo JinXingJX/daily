@@ -398,10 +398,18 @@ impl Session {
     }
 }
 
+#[derive(Clone, Deserialize)]
+pub struct Scope {
+    pub scope: String,
+    pub path: String,
+    pub content: String,
+    pub editable: bool,
+}
+
 #[derive(Deserialize)]
 pub struct Settings {
     pub effective: EffectiveSettings,
-    pub scopes: Vec<crate::settings::Scope>,
+    pub scopes: Vec<Scope>,
 }
 
 #[derive(Deserialize)]

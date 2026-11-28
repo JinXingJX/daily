@@ -10,7 +10,6 @@ use std::future::Future;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-pub const ID: &str = "daily.short_drama";
 const PROJECT_PREFIX: &str = "studio.project.";
 
 #[derive(Deserialize)]
@@ -102,7 +101,11 @@ impl ShortDrama {
             .find(|scene| Some(&scene.id) == self.selected.as_ref())
     }
 
-    pub fn dirty(&self, cx: &gpui::App) -> bool {
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn has_unsaved_changes(&self, cx: &gpui::App) -> bool {
         self.current_scene()
             .is_some_and(|scene| scene.script != self.script.read(cx).text())
     }
@@ -111,7 +114,7 @@ impl ShortDrama {
         if self.busy {
             return false;
         }
-        if self.dirty(cx) {
+        if self.has_unsaved_changes(cx) {
             self.error = Some("请先保存或放弃当前场景的修改。".into());
             cx.notify();
             return false;
@@ -126,8 +129,7 @@ impl ShortDrama {
         }
         let host = self.host.clone();
         self.run(cx, async move {
-            let stored: serde_json::Map<String, Value> =
-                host.call("storage.list", json!({})).await?;
+            let stored = host.list_storage().await?;
             let mut heads: Vec<Head> = stored
                 .into_iter()
                 .filter_map(|(key, value)| {
@@ -170,7 +172,7 @@ impl ShortDrama {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.dirty(cx) {
+        if self.busy || !self.has_unsaved_changes(cx) {
             return;
         }
         let (Some(project), Some(scene)) = (&self.project, self.current_scene()) else {
@@ -328,14 +330,15 @@ async fn publish(
         "id": project.id, "title": project.title, "revision": revision, "updatedAt": updated_at, "path": path
     });
     host.write_text(&path, &raw.to_string()).await?;
-    let swapped: Value = host.call(
-        "storage.compareAndSwap",
-        json!({"key": format!("{PROJECT_PREFIX}{}", project.id), "expected": previous, "value": head}),
-    ).await?;
-    if swapped["swapped"] != true {
-        let _ = host
-            .call::<Value>("plugin.files.remove", json!({"path": path}))
-            .await;
+    let swapped = host
+        .compare_and_swap(
+            &format!("{PROJECT_PREFIX}{}", project.id),
+            previous,
+            Some(head.clone()),
+        )
+        .await?;
+    if !swapped {
+        let _ = host.remove_file(&path).await;
         return Err("作品刚被其他操作更新，请重试。".into());
     }
     let head = decode(head)?;

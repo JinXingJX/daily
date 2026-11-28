@@ -10,7 +10,6 @@ use std::future::Future;
 use std::sync::LazyLock;
 use tokio::runtime::Handle;
 
-pub const ID: &str = "daily.writer";
 const LEASE: &str = "writer.mutation.lock.v1";
 const BUSY: &str = "另一个 Writer 操作正在保存，请稍后重试。";
 const RANK_STEP: f64 = 1024.;
@@ -82,7 +81,11 @@ impl Writer {
         writer
     }
 
-    pub fn dirty(&self, cx: &gpui::App) -> bool {
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn has_unsaved_changes(&self, cx: &gpui::App) -> bool {
         self.document.as_ref().is_some_and(|document| {
             document.base.as_deref().unwrap_or_default() != self.editor.read(cx).text()
         })
@@ -92,7 +95,7 @@ impl Writer {
         if self.busy {
             return false;
         }
-        if self.dirty(cx) {
+        if self.has_unsaved_changes(cx) {
             self.error = Some("先保存或放弃当前章节的修改。".into());
             cx.notify();
             return false;
@@ -309,7 +312,7 @@ impl Writer {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.dirty(cx) {
+        if self.busy || !self.has_unsaved_changes(cx) {
             return;
         }
         let Some(document) = self.document.clone() else {
@@ -456,14 +459,8 @@ fn derived(body: &str) -> (usize, String) {
         regex::Regex::new(r"(?m)^[ \t]*!\[[^\]\n]*\]\(image:[A-Za-z0-9_-]+\)[ \t]*(?:\r?\n|$)")
             .unwrap()
     });
-    static CJK: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]").unwrap()
-    });
-    static WORDS: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*").unwrap());
     let text = IMAGES.replace_all(body, "");
-    let word_count =
-        CJK.find_iter(&text).count() + WORDS.find_iter(&CJK.replace_all(&text, " ")).count();
+    let word_count = crate::text::count_words(&text, true);
     let (mut h1, mut h2) = (0xdeadbeef_u32, 0x41c6ce57_u32);
     for code in text.encode_utf16() {
         h1 = (h1 ^ u32::from(code)).wrapping_mul(2_654_435_761);

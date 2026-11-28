@@ -7,10 +7,8 @@ use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString, Window};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::{io::Write, path::PathBuf, sync::LazyLock};
+use std::{io::Write, path::PathBuf};
 use tokio::runtime::Handle;
-
-pub const PLUGIN_ID: &str = "local.daily_journal";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +98,10 @@ impl Journal {
         };
         view.load(cx);
         view
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.loading || self.saving
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -391,12 +393,7 @@ fn calendar(end: NaiveDate, weeks: u64) -> Vec<NaiveDate> {
 }
 
 fn word_count(text: &str) -> usize {
-    static CJK: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]").unwrap()
-    });
-    static WORDS: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*").unwrap());
-    CJK.find_iter(text).count() + WORDS.find_iter(&CJK.replace_all(text, " ")).count()
+    crate::text::count_words(text, false)
 }
 
 fn activity(entries: &[Entry]) -> BTreeMap<NaiveDate, usize> {

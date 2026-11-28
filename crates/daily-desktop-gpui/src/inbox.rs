@@ -1,3 +1,4 @@
+use crate::plugin_registry::{plugin_cat, plugin_label};
 use crate::sidecar::Sidecar;
 use crate::ui;
 use gpui::{div, prelude::*, px, rgb, Context, SharedString, Task, Window};
@@ -124,16 +125,6 @@ impl Inbox {
     }
 }
 
-fn plugin_name(id: &str) -> &str {
-    match id {
-        crate::journal::PLUGIN_ID => "日记",
-        crate::writer::ID => "Writer",
-        crate::short_drama::ID => "短剧工坊",
-        crate::timeline::ID => "交易 Timeline",
-        _ => id,
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Group {
     Input,
@@ -146,7 +137,7 @@ impl Inbox {
     fn row(&self, task: &WorkspaceTask, cx: &Context<Self>) -> impl IntoElement {
         let t = ui::t();
         let id = task.id.clone();
-        let cat = crate::theme::plugin_cat(&task.plugin_id);
+        let cat = plugin_cat(&task.plugin_id);
         // The group header already names the usual state; a row only says its state when it
         // differs from the group's.
         let (word, action, reveal) = match task.status.as_str() {
@@ -195,7 +186,7 @@ impl Inbox {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .child(ui::muted(plugin_name(&task.plugin_id).to_owned()))
+                            .child(ui::muted(plugin_label(&task.plugin_id).to_owned()))
                             .when_some(word, |line, (word, color)| {
                                 line.child(ui::status(word, color))
                             }),

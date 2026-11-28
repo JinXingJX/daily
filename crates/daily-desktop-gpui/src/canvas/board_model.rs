@@ -38,10 +38,7 @@ pub fn node_context_token(node: &BoardNode) -> String {
         return format!("#{path}");
     }
     if let Some(plugin) = &node.plugin_id {
-        return format!(
-            "@{}",
-            crate::surfaces::plugin_surface::plugin_display_name(plugin)
-        );
+        return format!("@{}", crate::plugin_registry::plugin_display_name(plugin));
     }
     format!("@{}", node.title)
 }

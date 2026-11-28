@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
 
-pub const ID: &str = "daily.trading_timeline";
 const STATE_KEY: &str = "timeline.state.v1";
 const LEASE: &str = "timeline.automation.lock";
 const MAX_EVENTS: usize = 300;
@@ -161,6 +160,10 @@ impl Timeline {
         }
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.request(None, cx);
     }
@@ -210,8 +213,7 @@ impl Timeline {
                         return Err("此时间线使用了当前版本无法更新的数据格式。".into());
                     }
                     let selected = update.apply(&mut state, now)?;
-                    host.call::<Value>("storage.set", json!({"key": STATE_KEY, "value": state}))
-                        .await?;
+                    host.set_storage(STATE_KEY, &state).await?;
                     Ok((events(&state), selected))
                 },
             )

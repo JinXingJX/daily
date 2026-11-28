@@ -80,6 +80,12 @@ impl PluginHost {
         Ok(())
     }
 
+    pub async fn remove_file(&self, path: &str) -> Result<(), String> {
+        self.call::<Value>("plugin.files.remove", json!({ "path": path }))
+            .await?;
+        Ok(())
+    }
+
     pub async fn read_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         serde_json::from_str(&self.read_text(path).await?)
             .map_err(|error| format!("{path}: {error}"))
@@ -88,6 +94,30 @@ impl PluginHost {
     pub async fn storage(&self, key: &str) -> Result<Value, String> {
         let mut result: Value = self.call("storage.get", json!({"key": key})).await?;
         Ok(result["value"].take())
+    }
+
+    pub async fn set_storage(&self, key: &str, value: &Value) -> Result<(), String> {
+        self.call::<Value>("storage.set", json!({ "key": key, "value": value }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_storage(&self) -> Result<serde_json::Map<String, Value>, String> {
+        self.call("storage.list", json!({})).await
+    }
+
+    pub async fn compare_and_swap(
+        &self,
+        key: &str,
+        expected: Value,
+        value: Option<Value>,
+    ) -> Result<bool, String> {
+        let payload = match value {
+            Some(value) => json!({"key": key, "expected": expected, "value": value}),
+            None => json!({"key": key, "expected": expected, "remove": true}),
+        };
+        let result: Value = self.call("storage.compareAndSwap", payload).await?;
+        Ok(result["swapped"] == true)
     }
 
     pub async fn with_lease<T>(
@@ -107,22 +137,14 @@ impl PluginHost {
         }
         let lease =
             json!({"owner": uuid::Uuid::new_v4().to_string(), "expiresAt": now + duration_ms});
-        let acquired: Value = self
-            .call(
-                "storage.compareAndSwap",
-                json!({"key": key, "expected": previous, "value": lease}),
-            )
-            .await?;
-        if acquired["swapped"] != true {
+        if !self
+            .compare_and_swap(key, previous, Some(lease.clone()))
+            .await?
+        {
             return Err(busy.to_owned());
         }
         let result = action().await;
-        let _ = self
-            .call::<Value>(
-                "storage.compareAndSwap",
-                json!({"key": key, "expected": lease, "remove": true}),
-            )
-            .await;
+        let _ = self.compare_and_swap(key, lease, None).await;
         result
     }
 }

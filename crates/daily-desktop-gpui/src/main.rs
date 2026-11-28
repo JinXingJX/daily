@@ -10,6 +10,7 @@ mod inbox;
 mod journal;
 mod log;
 mod plugin_host;
+mod plugin_registry;
 mod preferences;
 mod project;
 mod settings;
@@ -17,6 +18,7 @@ mod short_drama;
 mod sidecar;
 mod surfaces;
 mod terminal;
+mod text;
 mod theme;
 mod timeline;
 mod ui;
@@ -51,6 +53,7 @@ fn main() {
     });
     application.run(move |cx: &mut App| {
         cx.set_global(sidecar::WorkspaceRuntimes::default());
+        cx.set_global(app::WorkspaceOpener::new(open_workspace));
         let shutdown = background.clone();
         cx.on_app_quit(move |cx| {
             let workers = cx.global::<sidecar::WorkspaceRuntimes>().clone();
