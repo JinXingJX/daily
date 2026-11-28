@@ -450,6 +450,25 @@ pub trait CheckpointStore: Send + Sync {
     }
 }
 
+fn cas_save<V: Clone>(
+    store: &Mutex<BTreeMap<String, V>>,
+    run_id: &str,
+    next_revision: u64,
+    expected_revision: Option<u64>,
+    value: &V,
+    revision_of: impl Fn(&V) -> u64,
+    stale_message: &str,
+) -> Result<(), AgentError> {
+    let mut saved = store.lock().unwrap_or_else(|e| e.into_inner());
+    if saved.get(run_id).map(&revision_of) != expected_revision
+        || next_revision != expected_revision.unwrap_or(0).saturating_add(1)
+    {
+        return Err(AgentError::Output(stale_message.into()));
+    }
+    saved.insert(run_id.to_string(), value.clone());
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct MemoryCheckpointStore {
     agents: Mutex<BTreeMap<String, RunCheckpoint>>,
@@ -458,10 +477,15 @@ pub struct MemoryCheckpointStore {
 #[async_trait::async_trait]
 impl CheckpointStore for MemoryCheckpointStore {
     async fn load(&self, run_id: &str) -> Result<Option<RunCheckpoint>, AgentError> {
-        Ok(self.agents.lock().unwrap().get(run_id).cloned())
+        Ok(self
+            .agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(run_id)
+            .cloned())
     }
     async fn load_tree_budget(&self, run_id: &str) -> Result<BudgetSnapshot, AgentError> {
-        let saved = self.agents.lock().unwrap();
+        let saved = self.agents.lock().unwrap_or_else(|e| e.into_inner());
         let mut root = run_id;
         for _ in 0..=32 {
             match saved.get(root).and_then(|c| c.run.parent_run_id.as_deref()) {
@@ -500,20 +524,26 @@ impl CheckpointStore for MemoryCheckpointStore {
         expected_revision: Option<u64>,
     ) -> Result<(), AgentError> {
         checkpoint.validate()?;
-        let mut saved = self.agents.lock().unwrap();
-        if saved.get(&checkpoint.run.run_id).map(|c| c.revision) != expected_revision
-            || checkpoint.revision != expected_revision.unwrap_or(0).saturating_add(1)
-        {
-            return Err(AgentError::Output("Stale checkpoint revision.".into()));
-        }
-        saved.insert(checkpoint.run.run_id.clone(), checkpoint.clone());
-        Ok(())
+        cas_save(
+            &self.agents,
+            &checkpoint.run.run_id,
+            checkpoint.revision,
+            expected_revision,
+            checkpoint,
+            |c| c.revision,
+            "Stale checkpoint revision.",
+        )
     }
     async fn load_workflow(
         &self,
         run_id: &str,
     ) -> Result<Option<crate::workflow::WorkflowState>, AgentError> {
-        Ok(self.workflows.lock().unwrap().get(run_id).cloned())
+        Ok(self
+            .workflows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(run_id)
+            .cloned())
     }
     async fn save_workflow(
         &self,
@@ -521,16 +551,15 @@ impl CheckpointStore for MemoryCheckpointStore {
         expected_revision: Option<u64>,
     ) -> Result<(), AgentError> {
         state.validate()?;
-        let mut saved = self.workflows.lock().unwrap();
-        if saved.get(&state.run.run_id).map(|s| s.revision) != expected_revision
-            || state.revision != expected_revision.unwrap_or(0).saturating_add(1)
-        {
-            return Err(AgentError::Output(
-                "Stale workflow checkpoint revision.".into(),
-            ));
-        }
-        saved.insert(state.run.run_id.clone(), state.clone());
-        Ok(())
+        cas_save(
+            &self.workflows,
+            &state.run.run_id,
+            state.revision,
+            expected_revision,
+            state,
+            |s| s.revision,
+            "Stale workflow checkpoint revision.",
+        )
     }
 }
 

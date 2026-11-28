@@ -38,17 +38,7 @@ where
 {
     let execution = task.execution.clone();
     execution.begin()?;
-    struct EndOnDrop(RunContext, bool);
-    impl Drop for EndOnDrop {
-        fn drop(&mut self) {
-            if !self.1 {
-                self.0.cancellation.cancel();
-                self.0
-                    .finish(RunStatus::Cancelled, Some("Run future dropped.".into()));
-            }
-        }
-    }
-    let mut guard = EndOnDrop(execution.clone(), false);
+    let mut guard = execution.cancel_on_drop("Run future dropped.");
     let result = drive_task(task, |event| {
         if !matches!(event, AgentTaskEvent::SubAgent { .. }) {
             execution.publish(crate::execution::RunEvent::Agent {
@@ -71,7 +61,7 @@ where
         ),
     }
     let persisted = execution.persist_latest().await;
-    guard.1 = true;
+    guard.disarm();
     if result.is_ok() {
         persisted?;
     }
@@ -161,7 +151,11 @@ where
         let parent_ply = frame.parent_ply;
         let handoff = frame.handoff;
         let parent_call = frame.parent_call.clone();
-        let tool_id = format!("{SUB_AGENT_TOOL_PREFIX}{}", frame.agent_id);
+        let parent_rationale = frame.parent_rationale.clone();
+        let parent_input = frame.parent_input.clone();
+        let agent_id = frame.agent_id.clone();
+        let tool_id = format!("{SUB_AGENT_TOOL_PREFIX}{agent_id}");
+        let fallback_tool_name = tool_display_name(&task, &tool_id);
         match run_sub_agent(&task, frame, &mut emit).await {
             Ok(SubAgentOutcome::Completed {
                 frame,
@@ -189,7 +183,7 @@ where
                     tool_id.clone(),
                     tool_name.clone(),
                     frame.parent_rationale,
-                    frame.parent_input,
+                    frame.parent_input.clone(),
                     AgentToolResult::with_metadata(output, json!({ "subAgent": frame.agent_id })),
                 )
                 .with_call(parent_call);
@@ -197,22 +191,33 @@ where
                     &mut emit,
                     AgentTaskEvent::ToolResultProduced {
                         ply: parent_ply,
-                        tool_id,
-                        tool_name,
+                        tool_id: tool_id.clone(),
+                        tool_name: tool_name.clone(),
                         observation: observation.observation.clone(),
                         metadata: observation.metadata.clone(),
                         call: observation.call.clone(),
                     },
                 )?;
+                trace.steps.push(AgentTaskTraceStep::Tool {
+                    ply: parent_ply,
+                    tool_id,
+                    tool_name,
+                    input: frame.parent_input,
+                    observation: observation.observation.clone(),
+                    metadata: observation.metadata.clone(),
+                });
                 observations.push(observation);
                 task.resume_sub_agent = None;
                 if let Some(round) = task.pending_round.as_mut() {
                     round.next_index += 1;
                 }
             }
-            Ok(SubAgentOutcome::Paused(pause)) => {
+            Ok(SubAgentOutcome::Paused(mut pause)) => {
+                usage.add(&pause.usage);
+                pause.usage = usage;
                 let pause = AgentTaskPause {
                     observations,
+                    trace,
                     ..*pause
                 };
                 capture_pause(&mut task, &pause).await?;
@@ -225,17 +230,41 @@ where
                 if !task.continue_on_tool_error {
                     return Err(error);
                 }
-                observations.push(
-                    AgentToolObservation::completed(
-                        tool_id.clone(),
-                        tool_id,
-                        String::new(),
-                        Value::Null,
-                        AgentToolResult::new(format!("Sub-agent failed: {error}")),
-                    )
-                    .with_call(parent_call)
-                    .failed(),
-                );
+                let observation = AgentToolObservation::completed(
+                    tool_id.clone(),
+                    fallback_tool_name.clone(),
+                    parent_rationale,
+                    parent_input.clone(),
+                    AgentToolResult::with_metadata(
+                        format!("Sub-agent failed: {error}"),
+                        json!({ "error": error.to_string(), "subAgent": agent_id }),
+                    ),
+                )
+                .with_call(parent_call)
+                .failed();
+                send(
+                    &mut emit,
+                    AgentTaskEvent::ToolResultProduced {
+                        ply: parent_ply,
+                        tool_id: tool_id.clone(),
+                        tool_name: fallback_tool_name.clone(),
+                        observation: observation.observation.clone(),
+                        metadata: observation.metadata.clone(),
+                        call: observation.call.clone(),
+                    },
+                )?;
+                trace.steps.push(AgentTaskTraceStep::Tool {
+                    ply: parent_ply,
+                    tool_id,
+                    tool_name: fallback_tool_name,
+                    input: parent_input,
+                    observation: observation.observation.clone(),
+                    metadata: observation.metadata.clone(),
+                });
+                observations.push(observation);
+                if let Some(round) = task.pending_round.as_mut() {
+                    round.next_index += 1;
+                }
             }
         }
         task.resume_sub_agent = None;
@@ -263,6 +292,20 @@ where
         let response = if let Some(round) = saved_round {
             round.response
         } else {
+            if let Some(budget) = task.observation_budget {
+                if let Some(compaction_usage) = compact_observations(
+                    &task.execution,
+                    adapter.as_ref(),
+                    &mut observations,
+                    budget,
+                    ply,
+                    &mut emit,
+                )
+                .await?
+                {
+                    usage.add(&compaction_usage);
+                }
+            }
             capture(
                 &task,
                 &observations,
@@ -271,17 +314,6 @@ where
                 None,
             )
             .await?;
-            if let Some(budget) = task.observation_budget {
-                compact_observations(
-                    &task.execution,
-                    adapter.as_ref(),
-                    &mut observations,
-                    budget,
-                    ply,
-                    &mut emit,
-                )
-                .await?;
-            }
             send(
                 &mut emit,
                 AgentTaskEvent::ModelRequestStarted {
@@ -420,8 +452,15 @@ where
         let records = call_records(ply, &response);
         // The model's own words next to the calls explain them better than anything made up.
         let rationale = response.raw_output.trim().to_string();
-        let mut prefetched =
-            run_parallel_safe_tools(&task, &response.tool_calls, &rationale, next_index).await;
+        let mut prefetched = run_parallel_safe_tools(
+            &task,
+            ply,
+            &response.tool_calls,
+            &records,
+            &rationale,
+            next_index,
+        )
+        .await;
 
         for (index, call) in response.tool_calls.iter().enumerate().skip(next_index) {
             let record = records[index].clone();
@@ -782,48 +821,59 @@ fn call_records(ply: usize, response: &ModelCompletionResponse) -> Vec<AgentTool
         .collect()
 }
 
-/// Runs the calls of one response that go to side-effect-free tools at the same time, when
-/// there are several. Results are indexed like `calls`; other calls stay `None`.
+/// Runs the leading contiguous prefix of calls in one response that target side-effect-free
+/// tools in parallel, when there are at least two. Results are indexed like `calls`; other calls
+/// stay `None` so an earlier non-parallel or pausing tool never causes speculative execution.
 async fn run_parallel_safe_tools(
     task: &AgentTask,
+    ply: usize,
     calls: &[ModelToolCall],
+    records: &[AgentToolCallRecord],
     rationale: &str,
     from: usize,
 ) -> Vec<Option<Result<AgentToolExecution, AgentError>>> {
     let mut results = calls.iter().map(|_| None).collect::<Vec<_>>();
-    let parallel = calls
-        .iter()
-        .enumerate()
-        .skip(from)
-        .filter_map(|(index, call)| {
-            // Agent tools take precedence over a plain tool of the same id.
-            if sub_agent_for_tool(task, &call.tool_id).is_some() {
-                return None;
-            }
-            task.tools
-                .iter()
-                .find(|tool| tool.id == call.tool_id && tool.parallel_safe)
-                .map(|tool| (index, tool, call))
-        })
-        .collect::<Vec<_>>();
+    let mut parallel = Vec::new();
+    for (index, call) in calls.iter().enumerate().skip(from) {
+        if (call.tool_id == AGENT_CREATE_TOOL_ID && task.sub_agents.allow_create)
+            || (call.tool_id == AGENT_HANDOFF_TOOL_ID && task.allow_handoff)
+            || sub_agent_for_tool(task, &call.tool_id).is_some()
+        {
+            break;
+        }
+        let Some(tool) = task
+            .tools
+            .iter()
+            .find(|tool| tool.id == call.tool_id && tool.parallel_safe)
+        else {
+            break;
+        };
+        parallel.push((index, tool, call, &records[index]));
+    }
     if parallel.len() < 2 {
         return results;
     }
-    let executions = futures_util::future::join_all(parallel.iter().map(|(_, tool, call)| {
-        execute_tool(
-            &task.execution,
-            tool,
-            AgentToolCall {
-                tool_id: call.tool_id.clone(),
-                rationale: rationale.to_string(),
-                input: call.arguments.clone(),
-                invocation: None,
-                delegated_scope: None,
-            },
-        )
-    }))
-    .await;
-    for ((index, _, _), execution) in parallel.iter().zip(executions) {
+    let executions =
+        futures_util::future::join_all(parallel.iter().map(|(index, tool, call, record)| {
+            execute_tool(
+                &task.execution,
+                tool,
+                AgentToolCall {
+                    tool_id: call.tool_id.clone(),
+                    rationale: rationale.to_string(),
+                    input: call.arguments.clone(),
+                    invocation: Some(crate::tools::ToolInvocation {
+                        run_id: task.execution.identity.run_id.clone(),
+                        call_id: record.call_id.clone(),
+                        ply,
+                        index: *index,
+                    }),
+                    delegated_scope: None,
+                },
+            )
+        }))
+        .await;
+    for ((index, _, _, _), execution) in parallel.iter().zip(executions) {
         results[*index] = Some(execution);
     }
     results
@@ -832,6 +882,9 @@ async fn run_parallel_safe_tools(
 fn tool_display_name(task: &AgentTask, tool_id: &str) -> String {
     if tool_id == AGENT_CREATE_TOOL_ID && task.sub_agents.allow_create {
         return "Create agent".into();
+    }
+    if tool_id == AGENT_HANDOFF_TOOL_ID && task.allow_handoff {
+        return "Transfer to agent".into();
     }
     if let Some(spec) = sub_agent_for_tool(task, tool_id) {
         return spec.name.clone();
@@ -878,7 +931,7 @@ pub(super) async fn compact_observations<F>(
     budget: ObservationBudget,
     ply: usize,
     emit: &mut F,
-) -> Result<(), AgentError>
+) -> Result<Option<ModelUsage>, AgentError>
 where
     F: FnMut(AgentTaskEvent) -> Result<(), String> + Send,
 {
@@ -887,11 +940,11 @@ where
         budget.max_tokens,
         budget.keep_recent,
     ) else {
-        return Ok(());
+        return Ok(None);
     };
     let history = compaction::render_observations_for_summary(&observations[..split]);
     match compaction::summarize_in(execution, adapter, None, &history).await {
-        Ok(summary) => {
+        Ok((summary, usage)) => {
             let summary_chars = summary.chars().count();
             compaction::replace_with_summary(observations, split, summary);
             send(
@@ -902,7 +955,8 @@ where
                     summary_chars,
                     error: None,
                 },
-            )
+            )?;
+            Ok(usage)
         }
         Err(error) => {
             if matches!(error, AgentError::Stopped(_) | AgentError::Budget(_)) {
@@ -917,7 +971,8 @@ where
                     summary_chars: 0,
                     error: Some(error.to_string()),
                 },
-            )
+            )?;
+            Ok(None)
         }
     }
 }

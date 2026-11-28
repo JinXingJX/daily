@@ -23,21 +23,23 @@ impl Default for RunSupervisor {
 }
 impl RunSupervisor {
     pub fn with_capacity(max_active: usize) -> Result<Self, AgentError> {
+        Self::default().capacity(max_active)
+    }
+    pub fn with_store(store: Arc<dyn CheckpointStore>) -> Self {
+        Self::default().checkpoint_store(store)
+    }
+    pub fn capacity(mut self, max_active: usize) -> Result<Self, AgentError> {
         if !(1..=1024).contains(&max_active) {
             return Err(AgentError::Output(
                 "Supervisor capacity must be 1-1024.".into(),
             ));
         }
-        Ok(Self {
-            capacity: Arc::new(tokio::sync::Semaphore::new(max_active)),
-            ..Default::default()
-        })
+        self.capacity = Arc::new(tokio::sync::Semaphore::new(max_active));
+        Ok(self)
     }
-    pub fn with_store(store: Arc<dyn CheckpointStore>) -> Self {
-        Self {
-            store: Some(store),
-            ..Default::default()
-        }
+    pub fn checkpoint_store(mut self, store: Arc<dyn CheckpointStore>) -> Self {
+        self.store = Some(store);
+        self
     }
     pub fn start(&self, task: AgentTask) -> Result<RunHandle, AgentError> {
         self.start_inner(task, false)
@@ -53,7 +55,7 @@ impl RunSupervisor {
             }
         }
         let context = task.execution.clone();
-        let mut runs = self.runs.lock().unwrap();
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
         if runs.get(&context.identity.run_id).is_some_and(|run| {
             !replace_terminal || matches!(run.status(), RunStatus::Running | RunStatus::Queued)
         }) {
@@ -74,7 +76,12 @@ impl RunSupervisor {
                     Err(AgentError::Stopped(error.to_string()))
                 }
                 Err(error) => {
-                    worker_context.finish(RunStatus::Cancelled, Some(error.to_string()));
+                    let status = if matches!(error, AgentError::Stopped(_)) {
+                        RunStatus::Cancelled
+                    } else {
+                        RunStatus::Failed
+                    };
+                    worker_context.finish(status, Some(error.to_string()));
                     Err(error)
                 }
             }
@@ -101,7 +108,7 @@ impl RunSupervisor {
         if self
             .runs
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(run_id)
             .is_some_and(|r| matches!(r.status(), RunStatus::Running | RunStatus::Queued))
         {
@@ -113,7 +120,12 @@ impl RunSupervisor {
         self.start_inner(task, true)
     }
     pub fn runs(&self) -> Vec<RunContext> {
-        self.runs.lock().unwrap().values().cloned().collect()
+        self.runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
     pub fn cancel_all(&self) {
         for run in self.runs() {
@@ -121,7 +133,7 @@ impl RunSupervisor {
         }
     }
     pub fn forget(&self, run_id: &str) -> Result<(), AgentError> {
-        let mut runs = self.runs.lock().unwrap();
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
         if runs
             .get(run_id)
             .is_some_and(|r| matches!(r.status(), RunStatus::Running | RunStatus::Queued))

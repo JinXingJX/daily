@@ -301,6 +301,17 @@ impl SubAgentFrame {
     }
 }
 
+fn truncate_sub_agent_output(handoff: bool, mut output: String) -> String {
+    if !handoff && output.chars().count() > SUB_AGENT_OUTPUT_CHARS {
+        output = output
+            .chars()
+            .take(SUB_AGENT_OUTPUT_CHARS)
+            .collect::<String>()
+            + "…";
+    }
+    output
+}
+
 /// Runs (or continues) the sub-agent of `frame`, forwarding its events wrapped in `AgentTaskEvent::SubAgent`.
 pub(super) fn run_sub_agent<'a>(
     parent: &'a AgentTask,
@@ -319,10 +330,11 @@ pub(super) fn run_sub_agent<'a>(
                 message: format!("Agent {} is no longer defined.", frame.agent_id),
             })?;
         if let Some(completed) = frame.completed.take() {
+            let output = truncate_sub_agent_output(frame.handoff, completed.final_text);
             return Ok(SubAgentOutcome::Completed {
                 frame,
                 tool_name: spec.name,
-                output: completed.final_text,
+                output,
                 usage: ModelUsage::default(),
                 stop_reason: completed.stop_reason,
             });
@@ -349,14 +361,7 @@ pub(super) fn run_sub_agent<'a>(
         let result = result.await?;
         match result {
             AgentTaskRunResult::Completed(outcome) => {
-                let mut output = outcome.final_text;
-                if !frame.handoff && output.chars().count() > SUB_AGENT_OUTPUT_CHARS {
-                    output = output
-                        .chars()
-                        .take(SUB_AGENT_OUTPUT_CHARS)
-                        .collect::<String>()
-                        + "…";
-                }
+                let output = truncate_sub_agent_output(frame.handoff, outcome.final_text);
                 Ok(SubAgentOutcome::Completed {
                     frame,
                     tool_name: spec.name,

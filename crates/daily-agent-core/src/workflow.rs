@@ -141,20 +141,6 @@ impl Workflow {
         previous: Option<WorkflowState>,
     ) -> Result<WorkflowState, AgentError> {
         self.validate()?;
-        execution.begin()?;
-        struct CancelOnDrop(RunContext);
-        impl Drop for CancelOnDrop {
-            fn drop(&mut self) {
-                if self.0.status() == RunStatus::Running {
-                    self.0.cancellation.cancel();
-                    self.0.finish(
-                        RunStatus::Cancelled,
-                        Some("Workflow future dropped.".into()),
-                    );
-                }
-            }
-        }
-        let _guard = CancelOnDrop(execution.clone());
         let mut bindings = bindings.clone();
         bindings.agents.extend(self.agents.clone());
         for node in &self.nodes {
@@ -174,6 +160,11 @@ impl Workflow {
                 if state.limits != *execution.limits() {
                     return Err(AgentError::Output(
                         "Workflow recovery must preserve its run limits.".into(),
+                    ));
+                }
+                if state.revision > 0 && execution.store().is_none() {
+                    return Err(AgentError::Output(
+                        "Persisted workflow recovery requires its store.".into(),
                     ));
                 }
                 execution.absorb_budget(&state.budget);
@@ -197,11 +188,8 @@ impl Workflow {
                 results: BTreeMap::new(),
             },
         };
-        if state.revision > 0 && execution.store().is_none() {
-            return Err(AgentError::Output(
-                "Persisted workflow recovery requires its store.".into(),
-            ));
-        }
+        execution.begin()?;
+        let _guard = execution.cancel_on_drop("Workflow future dropped.");
         state.error = None;
         reconcile(&mut state, &execution).await?;
         persist(&mut state, &execution).await?;
@@ -262,7 +250,7 @@ impl Workflow {
                         node.id.clone(),
                         Some(format!("{}:node:{}", execution.identity.run_id, node.id)),
                     )?;
-                    task.agent_definitions = self.agents.clone();
+                    task.agent_definitions.extend(self.agents.clone());
                     for id in &node.dependencies {
                         if let Some(NodeResult::Completed { text, .. }) = state.results.get(id) {
                             task.context
@@ -280,22 +268,7 @@ impl Workflow {
                     contexts.push((id.clone(), context.clone()));
                     jobs.push(async move {
                         let result = run_agent_task_until_pause(task, |_| Ok(())).await;
-                        let result = match result {
-                            Ok(AgentTaskRunResult::Completed(outcome)) => NodeResult::Completed {
-                                output: outcome.final_value,
-                                text: outcome.final_text,
-                            },
-                            Ok(AgentTaskRunResult::Paused(_)) => NodeResult::WaitingInput {
-                                checkpoint: Box::new(
-                                    context.checkpoint().expect("paused run has a checkpoint"),
-                                ),
-                            },
-                            Err(error) => NodeResult::Failed {
-                                error: error.to_string(),
-                                checkpoint: context.checkpoint().map(Box::new),
-                            },
-                        };
-                        (id, result)
+                        (id, node_result_from_run(result, &context))
                     });
                 }
                 persist(&mut state, &execution).await?;
@@ -425,19 +398,8 @@ impl WorkflowState {
             None => checkpoint.restore(bindings, action, None)?,
         };
         let context = task.execution.clone();
-        let result = match run_agent_task_until_pause(task, |_| Ok(())).await {
-            Ok(AgentTaskRunResult::Completed(outcome)) => NodeResult::Completed {
-                output: outcome.final_value,
-                text: outcome.final_text,
-            },
-            Ok(AgentTaskRunResult::Paused(_)) => NodeResult::WaitingInput {
-                checkpoint: Box::new(context.checkpoint().unwrap()),
-            },
-            Err(error) => NodeResult::Failed {
-                error: error.to_string(),
-                checkpoint: context.checkpoint().map(Box::new),
-            },
-        };
+        let result =
+            node_result_from_run(run_agent_task_until_pause(task, |_| Ok(())).await, &context);
         self.budget = context.budget();
         self.results.insert(id.to_string(), result);
         workflow_context.absorb_budget(&self.budget);
@@ -445,9 +407,7 @@ impl WorkflowState {
         persist(self, &workflow_context).await?;
         Ok(())
     }
-}
 
-impl WorkflowState {
     pub fn validate(&self) -> Result<(), AgentError> {
         if self.version != 1 {
             return Err(AgentError::Output(
@@ -466,6 +426,31 @@ impl WorkflowState {
             ));
         }
         Ok(())
+    }
+}
+
+fn node_result_from_run(
+    result: Result<AgentTaskRunResult, AgentError>,
+    context: &RunContext,
+) -> NodeResult {
+    match result {
+        Ok(AgentTaskRunResult::Completed(outcome)) => NodeResult::Completed {
+            output: outcome.final_value,
+            text: outcome.final_text,
+        },
+        Ok(AgentTaskRunResult::Paused(_)) => match context.checkpoint() {
+            Some(checkpoint) => NodeResult::WaitingInput {
+                checkpoint: Box::new(checkpoint),
+            },
+            None => NodeResult::Failed {
+                error: "Paused run did not record a checkpoint.".into(),
+                checkpoint: None,
+            },
+        },
+        Err(error) => NodeResult::Failed {
+            error: error.to_string(),
+            checkpoint: context.checkpoint().map(Box::new),
+        },
     }
 }
 

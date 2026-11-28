@@ -277,22 +277,15 @@ impl RunContext {
         &self.shared.limits
     }
     pub fn absorb_budget(&self, source: &BudgetSnapshot) {
-        let mut target = self.shared.budget.lock().unwrap();
-        target.model_requests = target.model_requests.max(source.model_requests);
-        target.tool_calls = target.tool_calls.max(source.tool_calls);
-        target.responses_without_usage = target
-            .responses_without_usage
-            .max(source.responses_without_usage);
-        target.usage.input_tokens = target.usage.input_tokens.max(source.usage.input_tokens);
-        target.usage.output_tokens = target.usage.output_tokens.max(source.usage.output_tokens);
-        target.usage.cached_input_tokens = target
-            .usage
-            .cached_input_tokens
-            .max(source.usage.cached_input_tokens);
-        target.usage.reasoning_tokens = target
-            .usage
-            .reasoning_tokens
-            .max(source.usage.reasoning_tokens);
+        let mut target = self.shared.budget.lock().unwrap_or_else(|e| e.into_inner());
+        crate::checkpoint::merge_budget(&mut target, source);
+    }
+    pub(crate) fn cancel_on_drop(&self, reason: &'static str) -> CancelOnDrop {
+        CancelOnDrop {
+            context: self.clone(),
+            reason,
+            disarmed: false,
+        }
     }
     pub fn budget(&self) -> BudgetSnapshot {
         self.shared.budget.lock().unwrap().clone()
@@ -517,6 +510,28 @@ impl RunContext {
             .map_err(|_| AgentError::Stopped("Run executor closed.".into()))?;
         self.reserve_tool().await?;
         self.guard(future).await
+    }
+}
+
+pub(crate) struct CancelOnDrop {
+    context: RunContext,
+    reason: &'static str,
+    disarmed: bool,
+}
+
+impl CancelOnDrop {
+    pub(crate) fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if !self.disarmed && self.context.status() == RunStatus::Running {
+            self.context.cancellation.cancel();
+            self.context
+                .finish(RunStatus::Cancelled, Some(self.reason.into()));
+        }
     }
 }
 

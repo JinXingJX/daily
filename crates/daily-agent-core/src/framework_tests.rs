@@ -788,3 +788,101 @@ async fn supervisor_fences_concurrent_resume() {
     assert_eq!(context.status(), RunStatus::Completed);
     assert_eq!(model.seen.lock().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn parallel_safe_tools_receive_invocation_and_do_not_run_past_pausing_tool() {
+    let seen_invocations = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let seen_clone = seen_invocations.clone();
+    let reader = AgentTool::new_with_execution(
+        "read",
+        "Read",
+        "Read state",
+        json!({"type": "object"}),
+        move |call| {
+            let inv = call
+                .invocation
+                .expect("parallel-safe tool must receive invocation");
+            seen_clone.lock().unwrap().push((inv.call_id, inv.index));
+            Ok(AgentToolExecution::Completed(AgentToolResult::new("ok")))
+        },
+    )
+    .parallel_safe();
+
+    // Case 1: Leading two parallel-safe calls both run and receive distinct invocations.
+    let model = Script::new("par-prefix", vec![calls(&["read", "read"]), answer("done")]);
+    let mut task = AgentTask::new("worker", model, "work");
+    task.tools.push(reader.clone());
+    let outcome = run_agent_task(task, |_| Ok(())).await.unwrap();
+    assert_eq!(outcome.final_text, "done");
+    let mut observed = seen_invocations.lock().unwrap().clone();
+    observed.sort_by_key(|(_, idx)| *idx);
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0].1, 0);
+    assert_eq!(observed[1].1, 1);
+
+    // Case 2: A pausing tool before two parallel-safe tools prevents speculative execution.
+    seen_invocations.lock().unwrap().clear();
+    let model = Script::new("par-after-pause", vec![calls(&["save", "read", "read"])]);
+    let mut task = AgentTask::new("worker", model, "work");
+    task.tools.push(pending_tool());
+    task.tools.push(reader);
+    let paused = run_agent_task_until_pause(task, |_| Ok(())).await.unwrap();
+    assert!(matches!(paused, AgentTaskRunResult::Paused(_)));
+    assert!(
+        seen_invocations.lock().unwrap().is_empty(),
+        "parallel-safe tools after a pending tool must not execute speculatively"
+    );
+}
+
+#[tokio::test]
+async fn supervisor_chains_capacity_and_store_and_marks_deadline_failed() {
+    let store = Arc::new(MemoryCheckpointStore::default());
+    let supervisor = RunSupervisor::with_capacity(1)
+        .unwrap()
+        .checkpoint_store(store.clone());
+
+    let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+    let gate_rx = Arc::new(tokio::sync::Mutex::new(Some(gate_rx)));
+    struct SlowModel(Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>);
+    #[async_trait::async_trait]
+    impl Model for SlowModel {
+        fn identity(&self) -> ModelIdentity {
+            ModelIdentity {
+                provider: "test".into(),
+                model: "slow".into(),
+            }
+        }
+        async fn complete(
+            &self,
+            _: &ModelCompletionRequest,
+            _: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
+        ) -> Result<ModelCompletionResponse, ModelError> {
+            let rx = self.0.lock().await.take();
+            if let Some(rx) = rx {
+                let _ = rx.await;
+            }
+            Ok(answer("done"))
+        }
+    }
+
+    let first_task = AgentTask::new("first", Arc::new(SlowModel(gate_rx)), "hold");
+    let first = supervisor.start(first_task).unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let mut second_task =
+        AgentTask::new("second", Script::new("fast", vec![answer("never")]), "wait");
+    second_task.execution = RunContext::new(
+        "second",
+        RunLimits {
+            deadline_unix_ms: Some(crate::execution::now_ms().saturating_add(30)),
+            ..Default::default()
+        },
+    );
+    let second = supervisor.start(second_task).unwrap();
+    let second_ctx = second.context.clone();
+    assert!(matches!(second.wait().await, Err(AgentError::Budget(_))));
+    assert_eq!(second_ctx.status(), RunStatus::Failed);
+
+    let _ = gate_tx.send(());
+    first.wait().await.unwrap();
+}

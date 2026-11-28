@@ -73,11 +73,12 @@ pub(crate) async fn summarize_in(
     adapter: &dyn Model,
     previous: Option<&str>,
     history: &str,
-) -> Result<String, crate::AgentError> {
+) -> Result<(String, Option<crate::model::ModelUsage>), crate::AgentError> {
     let response = execution
         .complete(adapter, &summary_request(previous, history), None)
         .await?;
-    summary_text(response.raw_output).map_err(crate::AgentError::Output)
+    let summary = summary_text(response.raw_output).map_err(crate::AgentError::Output)?;
+    Ok((summary, response.usage))
 }
 
 /// Keeps the head and tail of `text`, replacing the middle with a marker.
