@@ -5,14 +5,14 @@
 
 use crate::agent::AgentStore;
 use crate::capabilities::mcp_tool_name;
-use crate::fs_utils::sandbox::resolve_sandboxed_path;
+use crate::fs_utils::sandbox::{is_safe_nonempty_relative_path, resolve_sandboxed_path};
 use crate::fs_utils::{atomic_write_private, read_limited_utf8};
 use crate::plugins::{canonical_plugin_id, PluginManifestView, PluginToolEffect};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 const GENERATED_SKILLS_DIR: &str = ".daily/generated-skills";
 const ANTIGRAVITY_SKILLS_MANIFEST: &str = ".daily/antigravity-skills.json";
@@ -380,21 +380,10 @@ fn read_plugin_skill_markdown(
     relative_path: &str,
 ) -> Result<String, String> {
     let trimmed = relative_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err("Empty skill path.".into());
+    if !is_safe_nonempty_relative_path(trimmed) {
+        return Err("Skill path must be a safe relative path within the plugin root.".into());
     }
     let rel = Path::new(trimmed);
-    if rel.is_absolute() {
-        return Err("Skill path must be relative.".into());
-    }
-    for component in rel.components() {
-        if matches!(
-            component,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        ) {
-            return Err("Skill path escapes plugin root.".into());
-        }
-    }
 
     let canonical_root = plugin_root
         .canonicalize()

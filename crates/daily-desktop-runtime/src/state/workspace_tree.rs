@@ -26,15 +26,6 @@ impl AppState {
         self.nodes.iter_mut().find(|node| node.id == node_id)
     }
 
-    pub fn create_workspace_node(
-        &mut self,
-        parent_id: u64,
-        kind: WorkspaceNodeKind,
-        name: &str,
-    ) -> Result<Option<u64>, String> {
-        self.create_scoped_workspace_node(parent_id, kind, name, None, None)
-    }
-
     pub fn create_scoped_workspace_node(
         &mut self,
         parent_id: u64,

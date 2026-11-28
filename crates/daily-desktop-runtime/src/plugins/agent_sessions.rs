@@ -12,11 +12,10 @@
 use crate::agent::compaction::{estimate_tokens, truncate_middle};
 use crate::agent::sdk::AgentToolObservation;
 use crate::agent::AgentEventView;
-use crate::fs_utils::atomic_write;
-use crate::fs_utils::sandbox::read_limited_text;
+use crate::fs_utils::sandbox::sanitize_plugin_file_name;
+use crate::fs_utils::{atomic_write, read_limited_utf8};
 use crate::limits::{MAX_PLUGIN_AGENT_SESSIONS, MAX_PLUGIN_AGENT_SESSION_BYTES};
 use crate::model::{ModelMessage, ModelMessageRole};
-use crate::plugins::rpc::storage::sanitize_plugin_file_name;
 use crate::state::sessions::summarize_title;
 use crate::util::{unique_stamp, unix_timestamp};
 use serde::{Deserialize, Serialize};
@@ -316,7 +315,7 @@ impl<'a> SessionStore<'a> {
         if !path.exists() {
             return Err(format!("Agent session {session_id} does not exist."));
         }
-        let raw = read_limited_text(&path, MAX_PLUGIN_AGENT_SESSION_BYTES, "agent session")?;
+        let raw = read_limited_utf8(&path, MAX_PLUGIN_AGENT_SESSION_BYTES, "agent session")?;
         let session = serde_json::from_str::<PluginAgentSession>(&raw)
             .map_err(|error| format!("Failed to parse agent session {session_id}: {error}"))?;
         if session.plugin_id != self.plugin_id || session.id != session_id {
@@ -379,7 +378,7 @@ impl<'a> SessionStore<'a> {
         if !path.exists() {
             return Ok(SessionIndex::default());
         }
-        let raw = read_limited_text(&path, MAX_PLUGIN_AGENT_SESSION_BYTES, "agent session index")?;
+        let raw = read_limited_utf8(&path, MAX_PLUGIN_AGENT_SESSION_BYTES, "agent session index")?;
         serde_json::from_str(&raw)
             .map_err(|error| format!("Failed to parse agent session index: {error}"))
     }

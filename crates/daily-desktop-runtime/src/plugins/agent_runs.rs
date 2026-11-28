@@ -3,10 +3,9 @@
 //! `agent.run` and `agent.task.*` persist different run payloads but share the
 //! same bounded, atomic, per-run JSON file layout under `.daily/`.
 
-use crate::fs_utils::atomic_write;
-use crate::fs_utils::sandbox::read_limited_text;
+use crate::fs_utils::sandbox::sanitize_plugin_file_name;
+use crate::fs_utils::{atomic_write, read_limited_utf8};
 use crate::limits::MAX_PENDING_PLUGIN_RUN_BYTES;
-use crate::plugins::rpc::storage::sanitize_plugin_file_name;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs;
@@ -76,7 +75,7 @@ impl PendingRunStore {
     ) -> Result<T, String> {
         let label = self.label;
         let path = self.path(project_root, run_id);
-        let raw = read_limited_text(
+        let raw = read_limited_utf8(
             &path,
             MAX_PENDING_PLUGIN_RUN_BYTES,
             &format!("pending {label}"),

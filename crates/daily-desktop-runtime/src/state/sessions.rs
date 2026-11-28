@@ -41,11 +41,6 @@ pub(crate) fn summarize_title(prompt: &str) -> String {
 }
 
 impl AppState {
-    pub fn active_session(&self) -> Option<&ChatSessionState> {
-        self.active_session_id
-            .and_then(|session_id| self.session(session_id))
-    }
-
     pub fn session(&self, session_id: u64) -> Option<&ChatSessionState> {
         self.sessions
             .iter()

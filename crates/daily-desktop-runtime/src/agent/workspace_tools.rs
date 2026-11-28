@@ -3,9 +3,8 @@
 //! traversal, symlink escapes, and the private `.daily` directory are rejected.
 
 use super::sdk::{AgentTool, AgentToolCall, AgentToolExecution, AgentToolResult, ToolCancel};
-use crate::fs_utils::sandbox::{
-    is_app_private_relative_path, read_limited_text, resolve_workspace_file_path,
-};
+use crate::fs_utils::read_limited_utf8;
+use crate::fs_utils::sandbox::{is_app_private_relative_path, resolve_workspace_file_path};
 #[cfg(test)]
 use crate::limits::APP_PRIVATE_DIR_NAME;
 use serde_json::{json, Value};
@@ -242,7 +241,7 @@ fn read_file(
     if !path.is_file() {
         return Err(format!("{relative} is not a file."));
     }
-    let content = read_limited_text(&path, MAX_READ_FILE_BYTES, "workspace file")?;
+    let content = read_limited_utf8(&path, MAX_READ_FILE_BYTES, "workspace file")?;
     let start = start_line.max(1);
     let max_lines = max_lines.clamp(1, MAX_READ_LINES);
     let lines = content.lines().collect::<Vec<_>>();

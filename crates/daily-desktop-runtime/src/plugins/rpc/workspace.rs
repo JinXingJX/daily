@@ -1,8 +1,8 @@
+use super::plugin_payload_path;
 use crate::fs_utils::sandbox::{
-    is_app_private_relative_path, plugin_payload_path, read_limited_text, resolve_plugin_file_path,
-    resolve_workspace_file_path,
+    is_app_private_relative_path, resolve_plugin_file_path, resolve_workspace_file_path,
 };
-use crate::fs_utils::{atomic_write, copy_file_atomically};
+use crate::fs_utils::{atomic_write, copy_file_atomically, read_limited_utf8};
 use crate::limits::{FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES, MAX_DIRECTORY_ENTRIES};
 use serde_json::{json, Value};
 use std::fs;
@@ -13,7 +13,7 @@ pub(crate) fn plugin_workspace_read_text(
     payload: Value,
 ) -> Result<Value, String> {
     let path = resolve_workspace_file_path(project_root, plugin_payload_path(&payload)?)?;
-    let content = read_limited_text(
+    let content = read_limited_utf8(
         &path,
         FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES,
         "workspace file",

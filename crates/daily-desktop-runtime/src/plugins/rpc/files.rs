@@ -1,5 +1,6 @@
-use crate::fs_utils::atomic_write;
-use crate::fs_utils::sandbox::{plugin_payload_path, read_limited_text, resolve_plugin_file_path};
+use super::plugin_payload_path;
+use crate::fs_utils::sandbox::resolve_plugin_file_path;
+use crate::fs_utils::{atomic_write, read_limited_utf8};
 use crate::limits::{
     FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES, MAX_DIRECTORY_ENTRIES, MAX_PLUGIN_BINARY_READ_BYTES,
 };
@@ -20,7 +21,7 @@ pub(crate) fn plugin_file_read_text(
     {
         return Ok(json!({ "content": null }));
     }
-    let content = read_limited_text(
+    let content = read_limited_utf8(
         &path,
         FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES,
         "plugin file",

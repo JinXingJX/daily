@@ -537,12 +537,6 @@ impl AppState {
         Ok(harness.id)
     }
 
-    #[allow(dead_code)]
-    pub fn active_agent_for_session(&self, session_id: u64) -> Option<&AgentAppConfig> {
-        let agent_id = self.session(session_id)?.agent_app_id?;
-        self.agent_apps.iter().find(|agent| agent.id == agent_id)
-    }
-
     pub fn find_agent_to_run(&self, session_id: u64, prompt: &str) -> Option<AgentAppConfig> {
         let session = self.session(session_id)?;
         if let Some(agent) = self.find_agent_mentioned_in_prompt(prompt) {

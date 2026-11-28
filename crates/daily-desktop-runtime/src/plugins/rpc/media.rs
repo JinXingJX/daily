@@ -1,9 +1,7 @@
 //! Host-owned references to local media. Importing registers a path, never copies its bytes.
 use crate::agent::AgentStore;
-use crate::fs_utils::sandbox::{
-    read_limited_text, resolve_plugin_file_path, resolve_workspace_file_path,
-};
-use crate::fs_utils::{atomic_write, copy_file_atomically};
+use crate::fs_utils::sandbox::{resolve_plugin_file_path, resolve_workspace_file_path};
+use crate::fs_utils::{atomic_write, copy_file_atomically, read_limited_utf8};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -41,7 +39,7 @@ fn registry(root: &Path, plugin: &str) -> Result<Vec<Reference>, String> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    serde_json::from_str(&read_limited_text(
+    serde_json::from_str(&read_limited_utf8(
         &path,
         16 * 1024 * 1024,
         "media registry",
@@ -248,7 +246,7 @@ pub(crate) fn dispatch(
         "media.readText" => {
             let src = source_for_id(root, plugin, id)?;
             Ok(
-                json!({"content":read_limited_text(Path::new(src["path"].as_str().unwrap()),16*1024*1024,"media text")?}),
+                json!({"content":read_limited_utf8(Path::new(src["path"].as_str().unwrap()),16*1024*1024,"media text")?}),
             )
         }
         "media.prepareImage" => {

@@ -1,11 +1,13 @@
 use crate::{
     agent::AgentStore,
+    db::open_user_sqlite,
     util::{random_hex, unix_timestamp, user_daily_dir},
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+
+const PROMPTS_DB_FILE: &str = "prompt-templates.sqlite3";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,21 +25,11 @@ struct Prompt {
 }
 
 fn user_path() -> Result<std::path::PathBuf, String> {
-    Ok(user_daily_dir()?.join("prompt-templates.sqlite3"))
+    Ok(user_daily_dir()?.join(PROMPTS_DB_FILE))
 }
 
 fn user_db() -> Result<Connection, String> {
-    let path = user_path()?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        crate::fs_utils::restrict_to_owner(parent);
-    }
-    let db = Connection::open(&path).map_err(|e| e.to_string())?;
-    crate::fs_utils::restrict_to_owner(&path);
-    db.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| e.to_string())?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
-        .map_err(|e| e.to_string())?;
+    let db = open_user_sqlite(PROMPTS_DB_FILE)?;
     initialize(&db)?;
     Ok(db)
 }

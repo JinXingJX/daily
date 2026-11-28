@@ -45,6 +45,17 @@ pub(crate) mod storage;
 mod tests;
 pub(crate) mod workspace;
 
+pub(crate) fn plugin_payload_path(payload: &Value) -> Result<&str, String> {
+    let path = payload
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Plugin file RPC requires payload.path.".to_string())?;
+    if path.trim().is_empty() {
+        return Err("Plugin file path cannot be empty.".into());
+    }
+    Ok(path)
+}
+
 pub(crate) fn plugin_rpc_payload_limit(method: &str) -> usize {
     match method {
         "plugin.files.writeText"

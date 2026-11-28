@@ -243,7 +243,13 @@ fn persisted_test_state() -> (std::path::PathBuf, AppState, u64, u64) {
     let mut state = seeded_test_state();
     let first = state.sessions[0].id;
     let second = state
-        .create_workspace_node(state.root_id, WorkspaceNodeKind::Session, "Second")
+        .create_scoped_workspace_node(
+            state.root_id,
+            WorkspaceNodeKind::Session,
+            "Second",
+            None,
+            None,
+        )
         .unwrap()
         .unwrap();
     state.persist(&root).unwrap();
@@ -377,7 +383,13 @@ fn sessions_run_concurrently_up_to_the_limit() {
     let mut session_ids = vec![1];
     for index in 0..crate::limits::MAX_CONCURRENT_TURNS {
         let session_id = state
-            .create_workspace_node(root, WorkspaceNodeKind::Session, &format!("Task {index}"))
+            .create_scoped_workspace_node(
+                root,
+                WorkspaceNodeKind::Session,
+                &format!("Task {index}"),
+                None,
+                None,
+            )
             .unwrap()
             .unwrap();
         session_ids.push(session_id);

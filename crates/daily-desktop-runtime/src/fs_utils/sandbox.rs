@@ -1,17 +1,18 @@
-use crate::fs_utils::read_limited_utf8;
 use crate::limits::APP_PRIVATE_DIR_NAME;
-use crate::plugins::rpc::storage::sanitize_plugin_file_name;
-use serde_json::Value;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-pub(crate) fn plugin_payload_path(payload: &Value) -> Result<&str, String> {
-    payload
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .ok_or_else(|| "Plugin file operation requires payload.path.".to_string())
+pub(crate) fn sanitize_plugin_file_name(plugin_id: &str) -> String {
+    plugin_id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_plugin_file_path(
@@ -46,6 +47,18 @@ pub(crate) fn resolve_sandboxed_path(root: &Path, relative_path: &str) -> Result
     Ok(root.join(clean))
 }
 
+pub(crate) fn is_safe_nonempty_relative_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.contains('\0') {
+        return false;
+    }
+    clean_plugin_relative_path(trimmed).is_ok_and(|clean| {
+        clean
+            .components()
+            .any(|c| matches!(c, Component::Normal(_)))
+    })
+}
+
 pub(crate) fn clean_plugin_relative_path(relative_path: &str) -> Result<PathBuf, String> {
     let candidate = Path::new(relative_path);
     if candidate.is_absolute() {
@@ -59,7 +72,10 @@ pub(crate) fn clean_plugin_relative_path(relative_path: &str) -> Result<PathBuf,
                 {
                     let name = part.to_string_lossy();
                     if name.contains(':') || name.ends_with(['.', ' ']) {
-                        return Err("Plugin paths cannot use Windows file aliases or alternate data streams.".into());
+                        return Err(
+                            "Plugin paths cannot use Windows file aliases or alternate data streams."
+                                .into(),
+                        );
                     }
                 }
                 clean.push(part);
@@ -108,8 +124,4 @@ pub(crate) fn reject_symlink_components(root: &Path, relative_path: &Path) -> Re
         }
     }
     Ok(())
-}
-
-pub(crate) fn read_limited_text(path: &Path, limit: usize, label: &str) -> Result<String, String> {
-    read_limited_utf8(path, limit, label)
 }

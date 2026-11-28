@@ -2,6 +2,8 @@ pub(crate) mod agent_runs;
 pub(crate) mod agent_sessions;
 mod builtin;
 pub(crate) mod manifest;
+#[cfg(feature = "native-plugins")]
+pub(crate) mod native;
 pub(crate) mod rpc;
 mod state;
 mod types;
@@ -9,7 +11,7 @@ mod types;
 pub(crate) use state::*;
 pub use types::*;
 
-pub(crate) const APP_DIR_NAME: &str = ".daily";
+pub(crate) use crate::limits::APP_PRIVATE_DIR_NAME as APP_DIR_NAME;
 pub(crate) const PLUGINS_FILE_NAME: &str = "plugins.json";
 pub(crate) const MAX_PLUGIN_CONFIG_BYTES: usize = 1024 * 1024;
 

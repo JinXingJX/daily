@@ -1,5 +1,5 @@
-use crate::fs_utils::atomic_write;
-use crate::fs_utils::sandbox::{read_limited_text, reject_symlink_components};
+use crate::fs_utils::sandbox::{reject_symlink_components, sanitize_plugin_file_name};
+use crate::fs_utils::{atomic_write, read_limited_utf8};
 use crate::limits::{APP_PRIVATE_DIR_NAME, PLUGIN_STORAGE_LIMIT_BYTES};
 use serde_json::{json, Value};
 use std::fs;
@@ -99,7 +99,7 @@ pub(crate) fn read_plugin_storage(
     if !path.exists() {
         return Ok(serde_json::Map::new());
     }
-    let raw = read_limited_text(&path, PLUGIN_STORAGE_LIMIT_BYTES, "plugin storage")?;
+    let raw = read_limited_utf8(&path, PLUGIN_STORAGE_LIMIT_BYTES, "plugin storage")?;
     match serde_json::from_str::<Value>(&raw)
         .map_err(|error| format!("Failed to parse plugin storage {}: {error}", path.display()))?
     {
@@ -139,17 +139,4 @@ pub(crate) fn plugin_storage_path(project_root: &Path, plugin_id: &str) -> Resul
         .join(format!("{}.json", sanitize_plugin_file_name(plugin_id)));
     reject_symlink_components(project_root, &relative)?;
     Ok(project_root.join(relative))
-}
-
-pub(crate) fn sanitize_plugin_file_name(plugin_id: &str) -> String {
-    plugin_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }

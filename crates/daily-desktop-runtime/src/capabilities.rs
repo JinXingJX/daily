@@ -1,5 +1,6 @@
 use crate::agent::sdk::{AgentAsyncToolPending, AgentTool, AgentToolExecution, AgentToolResult};
 use crate::agent::{AgentStore, ResumeRunInput, TurnStatus};
+use crate::fs_utils::sandbox::is_safe_nonempty_relative_path;
 use crate::plugins::{PluginContributions, PluginToolContribution, PluginToolEffect};
 use crate::runtime::context::RuntimeContext;
 use crate::tasks::handle_rpc;
@@ -7,7 +8,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -155,32 +155,12 @@ pub(crate) fn validate_manifest(contributes: &PluginContributions) -> Result<(),
             || skill.name.len() > 128
             || skill.description.trim().is_empty()
             || skill.description.len() > 1024
-            || !safe_relative_skill_path(&skill.path)
+            || !is_safe_nonempty_relative_path(&skill.path)
         {
             return Err(format!("Invalid plugin skill '{}'.", skill.id));
         }
     }
     Ok(())
-}
-
-fn safe_relative_skill_path(path: &str) -> bool {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.contains('\0') {
-        return false;
-    }
-    let rel = Path::new(trimmed);
-    if rel.is_absolute() {
-        return false;
-    }
-    let mut has_normal = false;
-    for component in rel.components() {
-        match component {
-            Component::Normal(_) => has_normal = true,
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
-        }
-    }
-    has_normal
 }
 
 fn supported_schema(schema: &Value) -> bool {

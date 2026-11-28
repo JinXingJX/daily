@@ -1,12 +1,11 @@
 //! Workspace-owned durable tasks. UI connections are observers, never owners.
-use crate::fs_utils::sandbox::resolve_sandboxed_path;
+use crate::db::open_workspace_sqlite;
 use crate::util::{unique_stamp, unix_timestamp};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 const LEASE_SECONDS: u64 = 45;
 const MAX_VALUE_BYTES: usize = 8 * 1024 * 1024;
@@ -122,18 +121,10 @@ pub(crate) struct TaskStore {
 
 impl TaskStore {
     pub(crate) fn open(root: &Path) -> Result<Self, String> {
-        let path = resolve_sandboxed_path(root, ".daily/tasks.sqlite3")?;
-        resolve_sandboxed_path(root, ".daily/tasks.sqlite3-wal")?;
-        resolve_sandboxed_path(root, ".daily/tasks.sqlite3-shm")?;
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(err)?;
-        let connection = Connection::open(path).map_err(err)?;
-        connection
-            .busy_timeout(Duration::from_secs(5))
-            .map_err(err)?;
+        let connection = open_workspace_sqlite(root, ".daily/tasks.sqlite3", true)?;
         connection
             .execute_batch(
-                "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-             CREATE TABLE IF NOT EXISTS worker_requests (owner TEXT NOT NULL, key TEXT NOT NULL, request TEXT NOT NULL, session TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(owner,key));
+                "CREATE TABLE IF NOT EXISTS worker_requests (owner TEXT NOT NULL, key TEXT NOT NULL, request TEXT NOT NULL, session TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(owner,key));
              CREATE TABLE IF NOT EXISTS worker_outbox (cursor INTEGER PRIMARY KEY,task TEXT NOT NULL,parent INTEGER NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS router_inbox (
                cursor INTEGER PRIMARY KEY AUTOINCREMENT, session INTEGER NOT NULL, source TEXT NOT NULL,

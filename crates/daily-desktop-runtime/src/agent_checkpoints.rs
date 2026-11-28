@@ -1,5 +1,5 @@
 //! Desktop persistence adapter for the standalone SDK's checkpoint contract.
-use crate::fs_utils::sandbox::resolve_sandboxed_path;
+use crate::db::open_workspace_sqlite;
 use daily_agent_core::{
     checkpoint::{CheckpointStore, RunCheckpoint},
     workflow::WorkflowState,
@@ -9,7 +9,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 const MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
@@ -20,15 +19,8 @@ const WORKFLOWS: &str = "workflow_checkpoints";
 pub(crate) struct SqliteCheckpointStore(Arc<Mutex<Connection>>);
 impl SqliteCheckpointStore {
     pub(crate) fn open(root: &Path) -> Result<Self, String> {
-        let path = resolve_sandboxed_path(root, ".daily/agent-runs.sqlite3")?;
-        resolve_sandboxed_path(root, ".daily/agent-runs.sqlite3-wal")?;
-        resolve_sandboxed_path(root, ".daily/agent-runs.sqlite3-shm")?;
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        let connection = Connection::open(path).map_err(|e| e.to_string())?;
-        connection
-            .busy_timeout(Duration::from_secs(5))
-            .map_err(|e| e.to_string())?;
-        connection.execute_batch("PRAGMA journal_mode=WAL;
+        let connection = open_workspace_sqlite(root, ".daily/agent-runs.sqlite3", false)?;
+        connection.execute_batch("
             CREATE TABLE IF NOT EXISTS agent_checkpoints (run_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS workflow_checkpoints (run_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS agent_checkpoint_parent ON agent_checkpoints(json_extract(body, '$.run.parentRunId'));").map_err(|e| e.to_string())?;
