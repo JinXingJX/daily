@@ -34,6 +34,12 @@ pub(crate) async fn send(
     if status.is_success() {
         return Ok(response);
     }
+    Err(error_from_response(label, response).await)
+}
+
+/// Converts a non-success HTTP response into a typed [`ModelError`] with truncated body and `Retry-After`.
+pub(crate) async fn error_from_response(label: &str, response: Response) -> ModelError {
+    let status = response.status();
     let retry_after = response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
@@ -41,10 +47,10 @@ pub(crate) async fn send(
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
         .map(Duration::from_secs_f64);
-    let body = response
-        .text()
-        .await
-        .map_err(|error| crate::transport_error(label, &error))?;
+    let body = match response.text().await {
+        Ok(text) => text,
+        Err(error) => return crate::transport_error(label, &error),
+    };
     let body = if body.chars().count() > MAX_ERROR_BODY_CHARS {
         format!(
             "{}…",
@@ -53,12 +59,7 @@ pub(crate) async fn send(
     } else {
         body
     };
-    Err(ModelError::from_status(
-        label,
-        status.as_u16(),
-        &body,
-        retry_after,
-    ))
+    ModelError::from_status(label, status.as_u16(), &body, retry_after)
 }
 
 type EventStream =

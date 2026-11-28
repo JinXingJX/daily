@@ -12,11 +12,8 @@ use super::{
 use crate::fs_utils::read_limited_utf8;
 use crate::net::describe_error_chain;
 use crate::util::stable_hash64;
+use crate::wire::api_tool_name;
 use async_trait::async_trait;
-#[cfg(feature = "login")]
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-#[cfg(feature = "login")]
-use base64::Engine;
 use eventsource_stream::{EventStreamError, Eventsource};
 use futures_util::StreamExt;
 use reqwest::header::ACCEPT;
@@ -30,7 +27,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 #[cfg(feature = "login")]
 use std::collections::HashMap;
-use std::error::Error as StdError;
 #[cfg(feature = "login")]
 use std::fs::{self, OpenOptions};
 #[cfg(feature = "login")]
@@ -204,24 +200,12 @@ impl ModelAdapter for ResponsesAdapter {
 
         let mut attempt = 0;
         loop {
-            let response = send_codex_request_with_refresh(http, config, &body, stream, &identity)
-                .await
-                .map_err(|message| ModelError::new(ModelErrorKind::Network, message))?;
+            let response =
+                send_codex_request_with_refresh(http, config, &body, stream, &identity).await?;
             let status = response.status();
 
             if !status.is_success() {
-                let body = response.text().await.map_err(|error| {
-                    ModelError::new(
-                        ModelErrorKind::Network,
-                        format!("Failed to read Codex error response: {error}"),
-                    )
-                })?;
-                return Err(ModelError::from_status(
-                    "Codex",
-                    status.as_u16(),
-                    &body,
-                    None,
-                ));
+                return Err(crate::wire::error_from_response("Codex", response).await);
             }
 
             let result = match on_chunk.as_mut() {
@@ -247,13 +231,14 @@ impl ModelAdapter for ResponsesAdapter {
                         ),
                     ));
                 }
-                Err(error) => return Err(ModelError::from(error.message)),
+                Err(error) => return Err(ModelError::new(error.kind, error.message)),
             }
         }
     }
 }
 
 struct CodexStreamError {
+    kind: ModelErrorKind,
     message: String,
     /// True when the transport failed before any chunk reached the caller, so the whole
     /// request can be replayed without duplicating streamed output.
@@ -263,6 +248,7 @@ struct CodexStreamError {
 impl From<String> for CodexStreamError {
     fn from(message: String) -> Self {
         Self {
+            kind: ModelErrorKind::Protocol,
             message,
             retryable: false,
         }
@@ -275,7 +261,7 @@ async fn read_codex_stream(
     tools: &[ModelToolDefinition],
 ) -> Result<ModelCompletionResponse, CodexStreamError> {
     let response_details = describe_response_transport(&response);
-    let tool_name_map = tool_name_map(tools);
+    let tool_name_map = crate::wire::tool_name_map(tools);
     let mut aggregated = String::new();
     let mut tool_calls = Vec::new();
     let mut reasoning_items = Vec::new();
@@ -308,11 +294,16 @@ async fn read_codex_stream(
 
                 aggregated.push_str(&text);
                 if let Some(on_chunk) = on_chunk.as_mut() {
-                    on_chunk(ModelStreamChunk { text })?;
+                    on_chunk(ModelStreamChunk { text }).map_err(|message| CodexStreamError {
+                        kind: ModelErrorKind::Aborted,
+                        message,
+                        retryable: false,
+                    })?;
                 }
             }
             Ok(Some(Err(error))) => {
                 return Err(CodexStreamError {
+                    kind: ModelErrorKind::Network,
                     message: format!(
                         "Failed to read Codex stream event: {}; {response_details}",
                         describe_error_chain(&error)
@@ -323,11 +314,14 @@ async fn read_codex_stream(
             }
             Ok(None) => break,
             Err(_) => {
-                return Err(format!(
-                    "Codex stream timed out after {}s without events; {response_details}",
-                    idle_timeout.as_secs()
-                )
-                .into());
+                return Err(CodexStreamError {
+                    kind: ModelErrorKind::Timeout,
+                    message: format!(
+                        "Codex stream timed out after {}s without events; {response_details}",
+                        idle_timeout.as_secs()
+                    ),
+                    retryable: false,
+                });
             }
         }
     }
@@ -761,34 +755,10 @@ fn attach_inline_images(item: &mut Value, images: &[ModelInlineImage]) {
 fn codex_tool_definition(tool: &ModelToolDefinition) -> Value {
     json!({
         "type": "function",
-        "name": api_tool_name(&tool.id),
-        "description": format!("{}: {} (Daily tool id: {})", tool.name, tool.description, tool.id),
+        "name": crate::wire::api_tool_name(&tool.id),
+        "description": crate::wire::tool_description(tool),
         "parameters": tool.input_schema,
     })
-}
-
-fn tool_name_map(tools: &[ModelToolDefinition]) -> std::collections::HashMap<String, String> {
-    tools
-        .iter()
-        .map(|tool| (api_tool_name(&tool.id), tool.id.clone()))
-        .collect()
-}
-
-fn api_tool_name(tool_id: &str) -> String {
-    let mut name = tool_id
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    if name.is_empty() || !name.chars().next().unwrap_or('_').is_ascii_alphabetic() {
-        name = format!("tool_{name}");
-    }
-    name.chars().take(64).collect()
 }
 
 async fn send_codex_request_with_refresh(
@@ -797,12 +767,15 @@ async fn send_codex_request_with_refresh(
     body: &Value,
     _stream: bool,
     _identity: &CodexRequestIdentity,
-) -> Result<Response, String> {
+) -> Result<Response, ModelError> {
     if config.provider_kind != ModelProviderKind::CodexApiKey {
         #[cfg(feature = "login")]
         return send_login_request_with_refresh(http, config, body, _stream, _identity).await;
         #[cfg(not(feature = "login"))]
-        return Err("Enable the login feature to use Codex login.".into());
+        return Err(ModelError::new(
+            ModelErrorKind::Auth,
+            "Enable the login feature to use Codex login.",
+        ));
     }
     for attempt in 0..CODEX_MAX_REQUEST_ATTEMPTS {
         let result = api::send_api_request(http, config, body).await;
@@ -813,7 +786,7 @@ async fn send_codex_request_with_refresh(
         if retry && attempt + 1 < CODEX_MAX_REQUEST_ATTEMPTS {
             sleep(codex_retry_delay(attempt)).await;
         } else {
-            return result;
+            return result.map_err(|message| ModelError::new(ModelErrorKind::Network, message));
         }
     }
     unreachable!("request retry budget is non-zero")
@@ -826,28 +799,18 @@ async fn send_login_request_with_refresh(
     body: &Value,
     stream: bool,
     identity: &CodexRequestIdentity,
-) -> Result<Response, String> {
-    // Key-based requests must never read or refresh the user's CLI credentials.
-    let mut auth = if config.provider_kind == ModelProviderKind::CodexApiKey {
-        None
-    } else {
-        Some(load_codex_auth(config.codex_home.as_deref())?)
-    };
+) -> Result<Response, ModelError> {
+    let mut auth = load_codex_auth(config.codex_home.as_deref())
+        .map_err(|message| ModelError::new(ModelErrorKind::Auth, message))?;
     let mut refreshed = false;
     let mut last_error = None;
 
     for attempt in 0..CODEX_MAX_REQUEST_ATTEMPTS {
-        let result = match auth.as_ref() {
-            Some(auth) => send_codex_request(http, config, body, auth, stream, identity).await,
-            None => api::send_api_request(http, config, body).await,
-        };
-        match result {
-            Ok(response)
-                if response.status() == StatusCode::UNAUTHORIZED
-                    && !refreshed
-                    && auth.is_some() =>
-            {
-                auth = Some(refresh_codex_auth(http, auth.take().unwrap()).await?);
+        match send_codex_request(http, config, body, &auth, stream, identity).await {
+            Ok(response) if response.status() == StatusCode::UNAUTHORIZED && !refreshed => {
+                auth = refresh_codex_auth(http, auth)
+                    .await
+                    .map_err(|message| ModelError::new(ModelErrorKind::Auth, message))?;
                 refreshed = true;
                 continue;
             }
@@ -864,11 +827,14 @@ async fn send_login_request_with_refresh(
                 sleep(codex_retry_delay(attempt)).await;
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(ModelError::new(ModelErrorKind::Network, error)),
         }
     }
 
-    Err(last_error.unwrap_or_else(|| "Codex request failed after retries.".into()))
+    Err(ModelError::new(
+        ModelErrorKind::Network,
+        last_error.unwrap_or_else(|| "Codex request failed after retries.".into()),
+    ))
 }
 
 #[cfg(feature = "login")]
@@ -954,6 +920,7 @@ fn cached_codex_turn_state(thread_id: &str) -> Option<String> {
 
 #[cfg(feature = "login")]
 fn record_codex_turn_state(thread_id: &str, response: &Response) {
+    const MAX_TURN_STATES: usize = 256;
     let Some(turn_state) = response
         .headers()
         .get(X_CODEX_TURN_STATE_HEADER)
@@ -968,12 +935,15 @@ fn record_codex_turn_state(thread_id: &str, response: &Response) {
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
     {
+        if cache.len() >= MAX_TURN_STATES && !cache.contains_key(thread_id) {
+            cache.clear();
+        }
         cache.insert(thread_id.to_string(), turn_state);
     }
 }
 
 fn describe_reqwest_error(error: &reqwest::Error) -> String {
-    let mut details = vec![error.to_string()];
+    let mut details = vec![describe_error_chain(error)];
     if error.is_timeout() {
         details.push("kind=timeout".into());
     }
@@ -993,12 +963,6 @@ fn describe_reqwest_error(error: &reqwest::Error) -> String {
     }
     if let Some(url) = error.url() {
         details.push(format!("url={url}"));
-    }
-
-    let mut source = error.source();
-    while let Some(next) = source {
-        details.push(format!("source={next}"));
-        source = next.source();
     }
     details.join("; ")
 }

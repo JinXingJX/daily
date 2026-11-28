@@ -143,7 +143,14 @@ fn request_body(config: &ModelConfig, request: &ModelCompletionRequest, stream: 
 /// OpenAI's own endpoint replaced `max_tokens`, and its reasoning models reject the old name;
 /// other servers mostly know only the old one.
 fn output_limit_key(config: &ModelConfig) -> &'static str {
-    if config.base_url.contains("api.openai.com") {
+    let is_openai = reqwest::Url::parse(config.base_url.trim())
+        .ok()
+        .and_then(|url| {
+            url.host_str()
+                .map(|host| host.eq_ignore_ascii_case("api.openai.com"))
+        })
+        .unwrap_or(false);
+    if is_openai {
         "max_completion_tokens"
     } else {
         "max_tokens"

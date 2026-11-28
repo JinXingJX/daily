@@ -303,4 +303,19 @@ mod tests {
             .unwrap();
         assert!(error.message.contains("requires an API key"));
     }
+
+    #[tokio::test]
+    async fn callback_abort_preserves_aborted_error_kind_without_retry() {
+        let (base_url, server) = server(vec![("200 OK", events())]).await;
+        let http = Client::builder().no_proxy().build().unwrap();
+        let mut abort = |_: ModelStreamChunk| -> Result<(), String> { Err("user stopped".into()) };
+        let error = CodexApiKeyAdapter
+            .complete(&http, &config(base_url), &request(), Some(&mut abort))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, ModelErrorKind::Aborted);
+        assert_eq!(error.message, "user stopped");
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
 }

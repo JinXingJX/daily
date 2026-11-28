@@ -1,7 +1,7 @@
 use super::{append_response, tool_names, RESPONSE_TIMEOUT};
 use crate::{
-    ModelCompletionResponse, ModelStopReason, ModelStreamChunk, ModelToolDefinition, ModelUsage,
-    PROVIDER_GEMINI,
+    gemini_wire, ModelCompletionResponse, ModelError, ModelErrorKind, ModelStopReason,
+    ModelStreamChunk, ModelToolDefinition, ModelUsage, PROVIDER_GEMINI,
 };
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
@@ -17,16 +17,32 @@ pub(super) enum Recovery {
 
 #[derive(Debug)]
 pub(super) struct ResponseFailure {
+    pub kind: ModelErrorKind,
     pub message: String,
     pub recovery: Option<Recovery>,
 }
 
+impl ResponseFailure {
+    pub(super) fn new(
+        kind: ModelErrorKind,
+        message: impl Into<String>,
+        recovery: Option<Recovery>,
+    ) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            recovery,
+        }
+    }
+
+    pub(super) fn into_model_error(self) -> ModelError {
+        ModelError::new(self.kind, self.message)
+    }
+}
+
 impl From<String> for ResponseFailure {
     fn from(message: String) -> Self {
-        Self {
-            message,
-            recovery: None,
-        }
+        Self::new(ModelErrorKind::Protocol, message, None)
     }
 }
 
@@ -67,53 +83,49 @@ impl ResponseMetadata {
         {
             self.thoughts_tokens = Some(tokens);
         }
-        if let Some(usage) = response.get("usageMetadata") {
-            let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-            let thoughts = count("thoughtsTokenCount");
-            self.usage = Some(ModelUsage {
-                input_tokens: count("promptTokenCount"),
-                output_tokens: count("candidatesTokenCount") + thoughts,
-                cached_input_tokens: count("cachedContentTokenCount"),
-                reasoning_tokens: thoughts,
-            });
+        if let Some(usage) = gemini_wire::extract_usage(response) {
+            self.usage = Some(usage);
         }
     }
 
     fn stop_reason(&self, has_tool_calls: bool) -> ModelStopReason {
-        match self.finish_reason.as_deref() {
-            _ if has_tool_calls => ModelStopReason::ToolCalls,
-            Some("MAX_TOKENS") => ModelStopReason::MaxTokens,
-            Some("STOP") | None => ModelStopReason::Complete,
-            Some(_) => ModelStopReason::Other,
-        }
+        gemini_wire::stop_reason(self.finish_reason.as_deref(), has_tool_calls)
     }
 
     fn empty_failure(&self) -> ResponseFailure {
         if self.block_reason.is_some() {
-            return "Antigravity blocked this request. Adjust the content and try again.".into();
+            return ResponseFailure::new(
+                ModelErrorKind::Refused,
+                "Antigravity blocked this request. Adjust the content and try again.",
+                None,
+            );
         }
-        let (message, recovery) = match self.finish_reason.as_deref() {
+        let (kind, message, recovery) = match self.finish_reason.as_deref() {
             Some("MAX_TOKENS") => {
                 let usage = self.thoughts_tokens.map(|tokens| format!(", {tokens} of them on thinking")).unwrap_or_default();
-                (format!("Antigravity ran out of output tokens (MAX_TOKENS{usage}) before producing text or a tool call. Raise the output limit or switch models."), Some(Recovery::MoreTokens))
+                (ModelErrorKind::Protocol, format!("Antigravity ran out of output tokens (MAX_TOKENS{usage}) before producing text or a tool call. Raise the output limit or switch models."), Some(Recovery::MoreTokens))
             }
             Some("MALFORMED_FUNCTION_CALL") => (
+                ModelErrorKind::Protocol,
                 "Antigravity produced an invalid tool call (MALFORMED_FUNCTION_CALL). Continue from the checkpoint or switch models.".into(),
                 Some(Recovery::MalformedToolCall),
             ),
             Some("UNEXPECTED_TOOL_CALL") => (
+                ModelErrorKind::Protocol,
                 "Antigravity called a tool that is not enabled (UNEXPECTED_TOOL_CALL). Continue from the checkpoint or switch models.".into(),
                 Some(Recovery::MalformedToolCall),
             ),
             Some("SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" | "IMAGE_SAFETY") => (
+                ModelErrorKind::Refused,
                 "Antigravity blocked the generated content. Adjust the content and try again.".into(), None,
             ),
             None | Some("STOP" | "OTHER" | "FINISH_REASON_UNSPECIFIED") => (
+                ModelErrorKind::Protocol,
                 "Antigravity returned no text or tool call. Continue from the checkpoint or try again later.".into(), Some(Recovery::Empty),
             ),
-            Some(_) => ("Antigravity did not finish generating. Switch models or check the account in the official client.".into(), None),
+            Some(_) => (ModelErrorKind::Protocol, "Antigravity did not finish generating. Switch models or check the account in the official client.".into(), None),
         };
-        ResponseFailure { message, recovery }
+        ResponseFailure::new(kind, message, recovery)
     }
 }
 
@@ -133,9 +145,21 @@ pub(super) async fn read_response(
         let mut events = response.bytes_stream().eventsource();
         while let Some(event) = tokio::time::timeout(RESPONSE_TIMEOUT, events.next())
             .await
-            .map_err(|_| "Timed out waiting for the Antigravity stream. Try again.")?
+            .map_err(|_| {
+                ResponseFailure::new(
+                    ModelErrorKind::Timeout,
+                    "Timed out waiting for the Antigravity stream. Try again.",
+                    None,
+                )
+            })?
         {
-            let event = event.map_err(|_| "The Antigravity stream was interrupted. Try again.")?;
+            let event = event.map_err(|_| {
+                ResponseFailure::new(
+                    ModelErrorKind::Network,
+                    "The Antigravity stream was interrupted. Try again.",
+                    None,
+                )
+            })?;
             let data = event.data.trim();
             if data.is_empty() || data == "[DONE]" {
                 continue;
@@ -146,7 +170,9 @@ pub(super) async fn read_response(
             let text = append_response(&payload, &names, &mut result)?;
             if !text.is_empty() {
                 if let Some(callback) = on_chunk.as_mut() {
-                    callback(ModelStreamChunk { text })?;
+                    callback(ModelStreamChunk { text }).map_err(|message| {
+                        ResponseFailure::new(ModelErrorKind::Aborted, message, None)
+                    })?;
                 }
             }
         }
@@ -159,7 +185,9 @@ pub(super) async fn read_response(
         let text = append_response(&payload, &names, &mut result)?;
         if !text.is_empty() {
             if let Some(callback) = on_chunk.as_mut() {
-                callback(ModelStreamChunk { text })?;
+                callback(ModelStreamChunk { text }).map_err(|message| {
+                    ResponseFailure::new(ModelErrorKind::Aborted, message, None)
+                })?;
             }
         }
     }

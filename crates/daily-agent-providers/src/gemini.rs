@@ -1,9 +1,10 @@
 //! Gemini API (`generateContent`): native function calling, streaming and thought signatures.
+use super::gemini_wire;
 use super::wire::{self, SseEvents};
 use super::{
     ModelAdapter, ModelCompletionRequest, ModelCompletionResponse, ModelConfig, ModelError,
-    ModelErrorKind, ModelMessage, ModelMessageRole, ModelProviderKind, ModelStopReason,
-    ModelStreamChunk, ModelToolCall, ModelToolChoice, ModelUsage, PROVIDER_GEMINI,
+    ModelErrorKind, ModelMessage, ModelMessageRole, ModelProviderKind, ModelStreamChunk,
+    ModelToolCall, ModelToolChoice, ModelUsage, PROVIDER_GEMINI,
 };
 use async_trait::async_trait;
 use reqwest::Client;
@@ -45,7 +46,7 @@ impl ModelAdapter for GeminiApiAdapter {
         let endpoint = format!(
             "{}/models/{}:{}",
             config.base_url.trim_end_matches('/'),
-            config.model,
+            gemini_wire::encode_path_segment(config.model.trim()),
             if stream {
                 "streamGenerateContent?alt=sse"
             } else {
@@ -228,44 +229,7 @@ fn function_response_part(message: &ModelMessage) -> Value {
 
 /// Function parameters accept only a subset of JSON Schema; unknown keywords are an error.
 fn function_schema(schema: &Value) -> Value {
-    let Some(object) = schema.as_object() else {
-        return json!({ "type": "object" });
-    };
-    let mut result = serde_json::Map::new();
-    for key in ["type", "description", "enum", "format", "nullable"] {
-        if let Some(value) = object.get(key) {
-            result.insert(key.into(), value.clone());
-        }
-    }
-    if let Some(properties) = object.get("properties").and_then(Value::as_object) {
-        result.insert(
-            "properties".into(),
-            Value::Object(
-                properties
-                    .iter()
-                    .map(|(key, value)| (key.clone(), function_schema(value)))
-                    .collect(),
-            ),
-        );
-        if let Some(required) = object.get("required").and_then(Value::as_array) {
-            result.insert(
-                "required".into(),
-                json!(required
-                    .iter()
-                    .filter(|value| value
-                        .as_str()
-                        .is_some_and(|key| properties.contains_key(key)))
-                    .collect::<Vec<_>>()),
-            );
-        }
-    }
-    if let Some(items) = object.get("items") {
-        result.insert("items".into(), function_schema(items));
-    }
-    if !result.contains_key("type") {
-        result.insert("type".into(), json!("object"));
-    }
-    Value::Object(result)
+    gemini_wire::clean_schema(schema)
 }
 
 /// The model's message, assembled from a whole response or from stream chunks.
@@ -294,15 +258,8 @@ impl AssistantMessage {
         {
             self.block_reason = Some(reason.to_string());
         }
-        if let Some(usage) = payload.get("usageMetadata") {
-            let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-            let thoughts = count("thoughtsTokenCount");
-            self.usage = Some(ModelUsage {
-                input_tokens: count("promptTokenCount"),
-                output_tokens: count("candidatesTokenCount") + thoughts,
-                cached_input_tokens: count("cachedContentTokenCount"),
-                reasoning_tokens: thoughts,
-            });
+        if let Some(usage) = gemini_wire::extract_usage(payload) {
+            self.usage = Some(usage);
         }
         let mut added = String::new();
         for part in payload
@@ -371,12 +328,7 @@ impl AssistantMessage {
             };
             return Err(ModelError::protocol(message));
         }
-        let stop_reason = match finish {
-            _ if !self.tool_calls.is_empty() => ModelStopReason::ToolCalls,
-            Some("MAX_TOKENS") => ModelStopReason::MaxTokens,
-            Some("STOP") | None => ModelStopReason::Complete,
-            Some(_) => ModelStopReason::Other,
-        };
+        let stop_reason = gemini_wire::stop_reason(finish, !self.tool_calls.is_empty());
         Ok(ModelCompletionResponse {
             raw_output: self.text,
             tool_calls: self.tool_calls,
@@ -395,7 +347,7 @@ impl AssistantMessage {
 mod tests {
     use super::*;
     use crate::test_support::{scripted_server, Reply};
-    use crate::{ModelInlineImage, ModelToolDefinition};
+    use crate::{ModelInlineImage, ModelStopReason, ModelToolDefinition};
 
     fn config(base_url: String) -> ModelConfig {
         ModelConfig {

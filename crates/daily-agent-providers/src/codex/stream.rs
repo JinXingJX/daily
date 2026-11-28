@@ -112,13 +112,8 @@ pub(super) fn extract_response_tool_calls(
         .get("arguments")
         .and_then(Value::as_str)
         .unwrap_or("{}");
-    let arguments = if raw_arguments.trim().is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(raw_arguments).map_err(|error| {
-            format!("Failed to parse Codex tool call arguments for {name}: {error}")
-        })?
-    };
+    let arguments = crate::wire::parse_tool_arguments("Codex", &name, raw_arguments, false)
+        .map_err(|error| error.message)?;
     Ok(vec![ModelToolCall {
         call_id: value
             .get("call_id")

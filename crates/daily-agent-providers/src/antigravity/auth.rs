@@ -1,8 +1,5 @@
 #[cfg(any(target_os = "macos", test))]
-use base64::{
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-    Engine as _,
-};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::Value;
@@ -231,17 +228,16 @@ fn parse_credentials(raw: &[u8]) -> Result<AuthSnapshot, String> {
                 .into(),
         );
     }
-    let expires_at = string_field(token, "expiry");
+    let expires_at = crate::util::non_empty_str_field(token, "expiry");
     let expiry = expires_at
         .as_deref()
         .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
         .map(|time| time.unix_timestamp().max(0) as u64)
         .unwrap_or(0);
-    let email = string_field(&document, "email").or_else(|| {
+    let email = crate::util::non_empty_str_field(&document, "email").or_else(|| {
         let jwt = document.get("id_token").and_then(Value::as_str)?;
-        let payload = URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1)?).ok()?;
-        let claims: Value = serde_json::from_slice(&payload).ok()?;
-        string_field(&claims, "email")
+        let claims = crate::util::decode_jwt_payload(jwt)?;
+        crate::util::non_empty_str_field(&claims, "email")
     });
     Ok(AuthSnapshot {
         access_token,
@@ -253,12 +249,7 @@ fn parse_credentials(raw: &[u8]) -> Result<AuthSnapshot, String> {
 }
 
 fn string_field(value: &Value, name: &str) -> Option<String> {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
+    crate::util::non_empty_str_field(value, name)
 }
 
 async fn read_source() -> Result<AuthSnapshot, AuthError> {

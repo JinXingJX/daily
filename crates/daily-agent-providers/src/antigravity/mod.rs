@@ -63,11 +63,18 @@ async fn send_with_auth(
     method: &str,
     body: &Value,
     stream: bool,
-) -> Result<Response, String> {
+) -> Result<Response, ModelError> {
     let user_agent = user_agent(&client_version(http).await);
-    send_with_auth_using(http, DEFAULT_ANTIGRAVITY_URL, &user_agent, method, body, stream, |rejected: Option<String>| async move {
-        auth::credentials(http, rejected.as_deref()).await
-    }).await
+    send_with_auth_using(
+        http,
+        DEFAULT_ANTIGRAVITY_URL,
+        &user_agent,
+        method,
+        body,
+        stream,
+        |rejected: Option<String>| async move { auth::credentials(http, rejected.as_deref()).await },
+    )
+    .await
 }
 
 async fn send_with_auth_using<F, Fut>(
@@ -78,12 +85,14 @@ async fn send_with_auth_using<F, Fut>(
     body: &Value,
     stream: bool,
     mut credentials_for: F,
-) -> Result<Response, String>
+) -> Result<Response, ModelError>
 where
     F: FnMut(Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<auth::AuthSnapshot, String>>,
 {
-    let mut credentials = credentials_for(None).await?;
+    let mut credentials = credentials_for(None)
+        .await
+        .map_err(|message| ModelError::new(ModelErrorKind::Auth, message))?;
     let mut refreshed = false;
     let mut resent = false;
     let mut connect_retries = 0;
@@ -109,12 +118,15 @@ where
         // cut off long SSE bodies. Stream idleness is bounded in `read_response`.
         let response = match tokio::time::timeout(RESPONSE_TIMEOUT, response)
             .await
-            .map_err(|_| "The Antigravity service timed out. Try again.")?
-        {
+            .map_err(|_| {
+                ModelError::new(
+                    ModelErrorKind::Timeout,
+                    "The Antigravity service timed out. Try again.",
+                )
+            })? {
             Ok(response) => response,
             Err(error) => {
                 let waited = started.elapsed();
-                eprintln!("Antigravity {method} send failed after {waited:?}: {error:?}");
                 // A failed connect (such as a proxy dropping the tunnel mid TLS handshake)
                 // never reached the service, so it is safe to retry after a short pause.
                 if error.is_connect() && connect_retries < CONNECT_RETRIES {
@@ -128,12 +140,17 @@ where
                     resent = true;
                     continue;
                 }
-                return Err(send_error(&error, waited));
+                return Err(ModelError::new(
+                    ModelErrorKind::Network,
+                    send_error(&error, waited),
+                ));
             }
         };
         if response.status() == StatusCode::UNAUTHORIZED && !refreshed {
             refreshed = true;
-            credentials = credentials_for(Some(credentials.access_token.clone())).await?;
+            credentials = credentials_for(Some(credentials.access_token.clone()))
+                .await
+                .map_err(|message| ModelError::new(ModelErrorKind::Auth, message))?;
             continue;
         }
         if !response.status().is_success() {
@@ -241,20 +258,32 @@ fn session_id(request: &ModelCompletionRequest) -> String {
     )
 }
 
-fn service_error(status: StatusCode) -> String {
+fn service_error(status: StatusCode) -> ModelError {
     match status {
-        StatusCode::UNAUTHORIZED => "The Antigravity authorization is no longer valid. Sign in again in the official client.".into(),
-        StatusCode::FORBIDDEN => {
-            "The Antigravity account or selected model is unavailable. Check the account in the official client.".into()
-        }
-        StatusCode::TOO_MANY_REQUESTS => {
-            "Antigravity quota exhausted or rate limited. Try again later or pick another model.".into()
-        }
-        _ => format!("Antigravity request failed (HTTP {status})."),
+        StatusCode::UNAUTHORIZED => ModelError::new(
+            ModelErrorKind::Auth,
+            "The Antigravity authorization is no longer valid. Sign in again in the official client.",
+        ),
+        StatusCode::FORBIDDEN => ModelError::new(
+            ModelErrorKind::Auth,
+            "The Antigravity account or selected model is unavailable. Check the account in the official client.",
+        ),
+        StatusCode::TOO_MANY_REQUESTS => ModelError::new(
+            ModelErrorKind::RateLimited,
+            "Antigravity quota exhausted or rate limited. Try again later or pick another model.",
+        ),
+        status if status.is_server_error() => ModelError::new(
+            ModelErrorKind::Overloaded,
+            format!("Antigravity request failed (HTTP {status})."),
+        ),
+        status => ModelError::new(
+            ModelErrorKind::InvalidRequest,
+            format!("Antigravity request failed (HTTP {status})."),
+        ),
     }
 }
 
-async fn discover_project(http: &Client) -> Result<Option<String>, String> {
+async fn discover_project(http: &Client) -> Result<Option<String>, ModelError> {
     let response = send_with_auth(
         http,
         "loadCodeAssist",
@@ -262,10 +291,9 @@ async fn discover_project(http: &Client) -> Result<Option<String>, String> {
         false,
     )
     .await?;
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|_| "Antigravity returned an invalid account setup response.")?;
+    let payload: Value = response.json().await.map_err(|_| {
+        ModelError::protocol("Antigravity returned an invalid account setup response.")
+    })?;
     let project = payload
         .get("cloudaicompanionProject")
         .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(Value::as_str)))
@@ -278,11 +306,13 @@ pub async fn fetch_model_catalog(
     http: &Client,
     current_model: &str,
 ) -> Result<AntigravityModelCatalog, String> {
-    let project = discover_project(http).await?;
+    let project = discover_project(http).await.map_err(|e| e.message)?;
     let body = project
         .map(|project| json!({"project":project}))
         .unwrap_or_else(|| json!({}));
-    let response = send_with_auth(http, "fetchAvailableModels", &body, false).await?;
+    let response = send_with_auth(http, "fetchAvailableModels", &body, false)
+        .await
+        .map_err(|e| e.message)?;
     let payload: Value = response
         .json()
         .await
@@ -381,22 +411,20 @@ impl ModelAdapter for AntigravityLoginAdapter {
         }
         let project = discover_project(http).await?;
         let body = request_body(config, request, project.as_deref());
-        Ok(
-            complete_using(body, &request.tools, on_chunk, |body, stream| async move {
-                send_with_auth(
-                    http,
-                    if stream {
-                        "streamGenerateContent"
-                    } else {
-                        "generateContent"
-                    },
-                    &body,
-                    stream,
-                )
-                .await
-            })
-            .await?,
-        )
+        complete_using(body, &request.tools, on_chunk, |body, stream| async move {
+            send_with_auth(
+                http,
+                if stream {
+                    "streamGenerateContent"
+                } else {
+                    "generateContent"
+                },
+                &body,
+                stream,
+            )
+            .await
+        })
+        .await
     }
 }
 
@@ -407,10 +435,10 @@ async fn complete_using<F, Fut>(
     tools: &[ModelToolDefinition],
     mut on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
     mut send: F,
-) -> Result<ModelCompletionResponse, String>
+) -> Result<ModelCompletionResponse, ModelError>
 where
     F: FnMut(Value, bool) -> Fut,
-    Fut: std::future::Future<Output = Result<Response, String>>,
+    Fut: std::future::Future<Output = Result<Response, ModelError>>,
 {
     const MAX_ATTEMPTS: usize = 3;
     const MAX_RECOVERY_TOKENS: u64 = 32_768;
@@ -427,10 +455,10 @@ where
             Ok(result) => return Ok(result),
             Err(failure) => {
                 let Some(recovery) = failure.recovery else {
-                    return Err(failure.message);
+                    return Err(failure.into_model_error());
                 };
                 if attempt + 1 == MAX_ATTEMPTS {
-                    return Err(failure.message);
+                    return Err(failure.into_model_error());
                 }
                 match recovery {
                     Recovery::MoreTokens => {
@@ -439,7 +467,7 @@ where
                             .unwrap_or(1024);
                         let increased = current.saturating_mul(2).clamp(8192, MAX_RECOVERY_TOKENS);
                         if increased <= current {
-                            return Err(failure.message);
+                            return Err(failure.into_model_error());
                         }
                         body["request"]["generationConfig"]["maxOutputTokens"] = json!(increased);
                     }
@@ -625,42 +653,7 @@ const GENERATED_CALL_ID_PREFIX: &str = "call_";
 
 // Cloud Code's protobuf Schema accepts only its documented subset of JSON Schema.
 fn clean_schema(schema: &Value) -> Value {
-    let Some(object) = schema.as_object() else {
-        return json!({"type":"object"});
-    };
-    let mut result = serde_json::Map::new();
-    for key in ["type", "description", "enum", "format", "nullable"] {
-        if let Some(value) = object.get(key) {
-            result.insert(key.into(), value.clone());
-        }
-    }
-    if let Some(properties) = object.get("properties").and_then(Value::as_object) {
-        result.insert(
-            "properties".into(),
-            Value::Object(
-                properties
-                    .iter()
-                    .map(|(key, value)| (key.clone(), clean_schema(value)))
-                    .collect(),
-            ),
-        );
-        if let Some(required) = object.get("required").and_then(Value::as_array) {
-            result.insert(
-                "required".into(),
-                json!(required
-                    .iter()
-                    .filter(|v| v.as_str().is_some_and(|key| properties.contains_key(key)))
-                    .collect::<Vec<_>>()),
-            );
-        }
-    }
-    if let Some(items) = object.get("items") {
-        result.insert("items".into(), clean_schema(items));
-    }
-    if !result.contains_key("type") {
-        result.insert("type".into(), json!("object"));
-    }
-    Value::Object(result)
+    crate::gemini_wire::clean_schema(schema)
 }
 
 fn append_response(
@@ -783,7 +776,7 @@ mod tests {
         url: &str,
         request: &ModelCompletionRequest,
         on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
-    ) -> Result<ModelCompletionResponse, String> {
+    ) -> Result<ModelCompletionResponse, ModelError> {
         let body = request_body(&ModelConfig::seeded(), request, None);
         complete_using(body, &request.tools, on_chunk, |body, stream| async move {
             send_with_auth_using(
@@ -890,8 +883,8 @@ mod tests {
             .await
             .err()
             .unwrap();
-        assert!(error.contains("MALFORMED_FUNCTION_CALL"));
-        assert!(!error.contains("private prompt text"));
+        assert!(error.message.contains("MALFORMED_FUNCTION_CALL"));
+        assert!(!error.message.contains("private prompt text"));
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 3);
         assert!(request_json(&requests[1])["request"]["systemInstruction"]
@@ -915,8 +908,8 @@ mod tests {
             .await
             .err()
             .unwrap();
-        assert!(error.contains("MAX_TOKENS"));
-        assert!(error.contains("32768"));
+        assert!(error.message.contains("MAX_TOKENS"));
+        assert!(error.message.contains("32768"));
         let requests = server.await.unwrap();
         let budgets = requests
             .iter()
@@ -956,7 +949,7 @@ mod tests {
                 .await
                 .err()
                 .unwrap();
-            assert!(!error.contains("private upstream text"));
+            assert!(!error.message.contains("private upstream text"));
             assert_eq!(server.await.unwrap().len(), 1);
         }
     }
@@ -990,7 +983,10 @@ mod tests {
             .err()
             .unwrap();
             assert_eq!(chunks, vec![text]);
-            assert!(!error.is_empty());
+            assert!(!error.message.is_empty());
+            if callback_fails {
+                assert_eq!(error.kind, ModelErrorKind::Aborted);
+            }
             assert_eq!(server.await.unwrap().len(), 1);
         }
     }
@@ -1027,24 +1023,29 @@ mod tests {
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 2);
         assert!(requests[1].contains("Bearer new-token"));
-        for status in [401, 403, 429] {
+        for (status, expected_kind) in [
+            (401, ModelErrorKind::Auth),
+            (403, ModelErrorKind::Auth),
+            (429, ModelErrorKind::RateLimited),
+        ] {
             let responses = if status == 401 {
                 vec![(401, "application/json", "{}".into(), 0); 2]
             } else {
                 vec![(status, "application/json", "{}".into(), 0)]
             };
             let (url, server) = test_support::serve(responses).await;
-            assert!(send_with_auth_using(
+            let err = send_with_auth_using(
                 &http,
                 &url,
                 "antigravity/hub/0.0.0 test/test",
                 "generateContent",
                 &json!({}),
                 false,
-                |_| std::future::ready(Ok(fixture_auth("dummy")))
+                |_| std::future::ready(Ok(fixture_auth("dummy"))),
             )
             .await
-            .is_err());
+            .unwrap_err();
+            assert_eq!(err.kind, expected_kind);
             assert_eq!(
                 server.await.unwrap().len(),
                 if status == 401 { 2 } else { 1 }
@@ -1081,7 +1082,8 @@ mod tests {
         let (url, server) =
             test_support::serve(vec![(0, "", String::new(), 0), (0, "", String::new(), 0)]).await;
         let error = send(url).await.unwrap_err();
-        assert!(error.contains("seconds for a response"), "{error}");
+        assert_eq!(error.kind, ModelErrorKind::Network);
+        assert!(error.message.contains("seconds for a response"), "{error}");
         assert_eq!(server.await.unwrap().len(), 2);
 
         // Refused on the first attempt; the service comes up before the retry.
@@ -1104,8 +1106,11 @@ mod tests {
         let url = format!("http://{}/v1internal", listener.local_addr().unwrap());
         drop(listener);
         let error = send(url).await.unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::Network);
         assert!(
-            error.starts_with("Could not reach the Antigravity service"),
+            error
+                .message
+                .starts_with("Could not reach the Antigravity service"),
             "{error}"
         );
     }

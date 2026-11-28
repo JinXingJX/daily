@@ -61,6 +61,15 @@ pub enum ModelProviderKind {
 }
 
 impl ModelProviderKind {
+    pub const ALL: [Self; 6] = [
+        Self::OpenAiCompatible,
+        Self::AnthropicMessages,
+        Self::GeminiApi,
+        Self::CodexApiKey,
+        Self::CodexLogin,
+        Self::AntigravityLogin,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::OpenAiCompatible => "OpenAI Compatible",
@@ -70,6 +79,21 @@ impl ModelProviderKind {
             Self::CodexLogin => "Codex Login",
             Self::AntigravityLogin => "Antigravity Login",
         }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openai",
+            Self::AnthropicMessages => "anthropic",
+            Self::GeminiApi => "gemini",
+            Self::CodexApiKey => "codex-api",
+            Self::CodexLogin => "codex",
+            Self::AntigravityLogin => "antigravity",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.label() == label)
     }
 
     /// Key-based providers read credentials from settings or the environment;

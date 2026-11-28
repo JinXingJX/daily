@@ -413,6 +413,12 @@ pub(super) fn persist_codex_auth(path: &Path, document: &Value) -> Result<(), St
                 tmp_path.display()
             )
         })?;
+        file.sync_all().map_err(|error| {
+            format!(
+                "Failed to sync Codex auth file {}: {error}",
+                tmp_path.display()
+            )
+        })?;
         fs::rename(&tmp_path, path).map_err(|error| {
             format!(
                 "Failed to replace Codex auth file {}: {error}",
@@ -438,9 +444,7 @@ pub(super) fn token_field(tokens: &Map<String, Value>, key: &str) -> Option<Stri
 }
 
 pub(super) fn decode_chatgpt_claims(jwt: &str) -> Option<CodexJwtClaims> {
-    let payload = jwt.split('.').nth(1)?;
-    let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let value: Value = serde_json::from_slice(&decoded).ok()?;
+    let value = crate::util::decode_jwt_payload(jwt)?;
     let email = value
         .get("email")
         .and_then(Value::as_str)

@@ -3,6 +3,7 @@ pub mod anthropic;
 pub mod antigravity;
 pub mod codex;
 pub mod gemini;
+pub(crate) mod gemini_wire;
 pub mod openai;
 pub mod types;
 pub(crate) mod wire;
