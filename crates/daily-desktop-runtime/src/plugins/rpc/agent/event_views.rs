@@ -6,27 +6,31 @@ pub(crate) fn apply_plugin_task_event_view(
     event_views: &mut Vec<agent::AgentEventView>,
     task_id: &str,
     event: &AgentTaskEvent,
+    default_provider: crate::model::ModelProviderKind,
 ) -> Vec<agent::AgentEventViewPatch> {
     match event {
         AgentTaskEvent::ModelRequestStarted {
             ply,
-            provider_kind,
+            provider,
             model,
-        } => vec![upsert_plugin_task_event_view(
-            event_views,
-            agent::AgentEventView::new(
-                format!("{task_id}-ply-{ply}-thought"),
-                agent::AgentEventViewKind::LlmThought,
-                agent::AgentEventViewStatus::InProgress,
-                "Agent thinking",
-                "",
-            )
-            .with_ply(*ply)
-            .with_metadata(json!({
-                "request": format!("Requesting {} / {}.", provider_kind.label(), model),
-            })),
-            false,
-        )],
+        } => {
+            let provider_kind = provider_kind_from_identity(provider, default_provider);
+            vec![upsert_plugin_task_event_view(
+                event_views,
+                agent::AgentEventView::new(
+                    format!("{task_id}-ply-{ply}-thought"),
+                    agent::AgentEventViewKind::LlmThought,
+                    agent::AgentEventViewStatus::InProgress,
+                    "Agent thinking",
+                    "",
+                )
+                .with_ply(*ply)
+                .with_metadata(json!({
+                    "request": format!("Requesting {} / {}.", provider_kind.label(), model),
+                })),
+                false,
+            )]
+        }
         AgentTaskEvent::ModelStreamChunk { ply, text } => vec![upsert_plugin_task_event_view(
             event_views,
             agent::AgentEventView::new(
@@ -186,7 +190,8 @@ pub(crate) fn apply_plugin_task_event_view(
             event,
         } => {
             let frame_id = format!("{task_id}-ply-{parent_ply}-sub-{agent_id}");
-            let patches = apply_plugin_task_event_view(event_views, &frame_id, event);
+            let patches =
+                apply_plugin_task_event_view(event_views, &frame_id, event, default_provider);
             let tag = json!({ "subAgent": { "id": agent_id, "name": agent_name, "parentPly": parent_ply } });
             patches
                 .into_iter()

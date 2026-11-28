@@ -316,7 +316,7 @@ fn resume_run(
                         .as_str()
                         .ok_or("Missing provider call identifier.")?
                         .to_owned(),
-                    result: crate::agent::sdk::AgentToolResult::new(result_text.clone()),
+                    result: daily_agent_core::AgentToolResult::new(result_text.clone()),
                     is_error: !input.ok,
                 });
         }

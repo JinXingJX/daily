@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/daily-agent-core", "crates/daily-agent-providers", "crates/daily-core", "crates/daily-desktop-runtime", "crates/daily-app-server", "crates/daily-app-protocol"]
+members = ["crates/daily-agent-core", "crates/daily-agent-providers", "crates/daily-desktop-runtime", "crates/daily-app-server", "crates/daily-app-protocol"]
 resolver = "2"
 
 [workspace.package]

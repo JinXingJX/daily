@@ -76,8 +76,8 @@ pub enum AgentEvent {
         input: serde_json::Value,
         pending_message: String,
         metadata: serde_json::Value,
-        observations: Vec<crate::agent::sdk::AgentToolObservation>,
-        call: Option<crate::agent::sdk::AgentToolCallRecord>,
+        observations: Vec<daily_agent_core::AgentToolObservation>,
+        call: Option<daily_agent_core::AgentToolCallRecord>,
     },
     FinalSelected {
         session_id: u64,

@@ -15,7 +15,6 @@ pub(super) const SUB_AGENT_FINAL_INSTRUCTIONS: &str = "You are a sub-agent calle
 
 /// An agent the parent model calls like a tool: its own instructions and a subset of the parent's tools.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentToolSpec {
     pub id: String,
@@ -33,7 +32,6 @@ pub struct AgentToolSpec {
         skip_serializing_if = "Option::is_none",
         alias = "objectScope"
     )]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub scope: Option<Vec<Value>>,
     #[serde(default)]
     pub max_iterations: Option<usize>,
@@ -46,18 +44,15 @@ impl AgentToolSpec {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SubAgentConfig {
     /// Offers the `agent.create` tool.
     #[serde(default)]
     pub allow_create: bool,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(skip))]
     pub isolate_context: bool,
     /// Optional host-provided JSON Schema for each entry in `scope` on `agent.create`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(skip))]
     pub scope_item_schema: Option<Value>,
     #[serde(default)]
     pub agents: Vec<AgentToolSpec>,

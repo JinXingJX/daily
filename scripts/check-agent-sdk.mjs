@@ -44,7 +44,7 @@ const _: fn() -> std::sync::Arc<dyn daily_agent_core::model::Model> = || {
   const provider = metadata.packages.find(pkg => pkg.name === 'daily-agent-providers');
   assert(!metadata.resolve.nodes.find(node => node.id === provider.id).features.includes('login'));
   const core = metadata.packages.find(pkg => pkg.name === 'daily-agent-core');
-  assert(!core.dependencies.some(dep => ['reqwest', 'daily-agent-providers', 'ts-rs'].includes(dep.name) && !dep.optional));
+  assert(!core.dependencies.some(dep => ['reqwest', 'daily-agent-providers', 'ts-rs'].includes(dep.name)));
   const output = cargo(['run', '--manifest-path', manifest, '--offline', '--quiet'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
   assert(output.includes('Review complete. Reviewed:'));
   console.log('Standalone SDK consumer passed: delegation ran, providers compiled, desktop dependencies and login features absent.');

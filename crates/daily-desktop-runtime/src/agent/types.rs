@@ -9,7 +9,6 @@ pub const APP_EVENT_NAME: &str = "app://state";
 const MAX_INLINE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
     pub revision: u64,
@@ -23,7 +22,6 @@ pub struct AppSnapshot {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AppEventEnvelope {
     #[serde(flatten)]
@@ -31,7 +29,6 @@ pub struct AppEventEnvelope {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AppEventPayload {
     Snapshot { snapshot: Box<AppSnapshot> },
@@ -39,7 +36,6 @@ pub enum AppEventPayload {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnDelta {
     pub revision: u64,
@@ -49,43 +45,33 @@ pub struct TurnDelta {
     pub active_session_id: Option<u64>,
     pub runtime: RuntimeView,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub session_updated_at: Option<u64>,
     pub message_appends: Vec<DialogueMessage>,
     pub turn_patch: TurnPatch,
 }
 
 #[derive(Clone, Serialize, Default)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub acp_session_start: Option<AcpSessionStart>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub status: Option<TurnStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub strategy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub response: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub partial_response: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub partial_response_append: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub clear_partial_response: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub pending_async_tool: Option<PendingAsyncToolState>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub clear_pending_async_tool: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub steps: Option<Vec<DecisionStep>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps_append: Vec<DecisionStep>,
@@ -93,15 +79,12 @@ pub struct TurnPatch {
     pub event_view_patches: Vec<AgentEventViewPatch>,
     /// The turn's token total so far.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub usage: Option<ModelUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub error_code: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalProject {
     pub id: String,
@@ -113,7 +96,6 @@ pub struct LocalProject {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectCheckout {
     pub id: String,
@@ -124,24 +106,20 @@ pub struct ProjectCheckout {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AddProjectInput {
     pub path: String,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub name: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveProjectInput {
     pub project_id: String,
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceView {
     pub root_id: u64,
@@ -152,7 +130,6 @@ pub struct WorkspaceView {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceNodeKind {
     Root,
@@ -161,7 +138,6 @@ pub enum WorkspaceNodeKind {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceNode {
     pub id: u64,
@@ -171,48 +147,36 @@ pub struct WorkspaceNode {
     pub children: Vec<u64>,
     pub session_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub plugin_id: Option<String>,
     #[serde(default)]
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub last_turn_status: Option<TurnStatus>,
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSessionView {
     pub id: u64,
     pub title: String,
     pub agent_app_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub auth_config_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub thought_level: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub permission_mode: Option<crate::harness::HarnessPermissionMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub checkout_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub plugin_id: Option<String>,
     pub messages: Vec<DialogueMessage>,
     pub turns: Vec<AgentTurnView>,
@@ -221,7 +185,6 @@ pub struct ChatSessionView {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeView {
     /// True while any session has a running turn.
@@ -232,7 +195,6 @@ pub struct RuntimeView {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentHookMode {
     Parallel,
@@ -240,7 +202,6 @@ pub enum AgentHookMode {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentHookPhase {
     OnStart,
@@ -257,7 +218,6 @@ impl AgentHookPhase {
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentHookConfig {
     pub mode: Option<AgentHookMode>,
@@ -266,7 +226,6 @@ pub struct AgentHookConfig {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAppConfig {
     pub id: u64,
@@ -281,7 +240,6 @@ pub struct AgentAppConfig {
     pub auth_config_id: String,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub thought_level: Option<String>,
     #[serde(default)]
     pub permission_mode: crate::harness::HarnessPermissionMode,
@@ -295,7 +253,6 @@ pub struct AgentAppConfig {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DialogueMessage {
     pub id: u64,
@@ -306,7 +263,6 @@ pub struct DialogueMessage {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "lowercase")]
 pub enum MessageRole {
     User,
@@ -314,17 +270,13 @@ pub enum MessageRole {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub acp_session_start: Option<AcpSessionStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub worker_event: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(skip))]
     pub(crate) assigned_object: Option<crate::capabilities::ObjectRef>,
     pub id: u64,
     pub prompt: String,
@@ -355,25 +307,21 @@ pub struct AgentTurn {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRunRef {
     pub run_id: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnCheckpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub runtime: Option<AgentRunRef>,
-    pub observations: Vec<crate::agent::sdk::AgentToolObservation>,
+    pub observations: Vec<daily_agent_core::AgentToolObservation>,
     pub next_ply: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum AcpSessionStart {
     New,
@@ -382,7 +330,6 @@ pub enum AcpSessionStart {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum TurnStatus {
     Queued,
@@ -393,7 +340,6 @@ pub enum TurnStatus {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PendingAsyncToolState {
     pub ply: usize,
@@ -404,11 +350,10 @@ pub struct PendingAsyncToolState {
     pub pending_message: String,
     pub metadata: serde_json::Value,
     #[serde(default)]
-    pub observations: Vec<crate::agent::sdk::AgentToolObservation>,
+    pub observations: Vec<daily_agent_core::AgentToolObservation>,
     /// The model's call the tool answers, so its result replays as a native tool result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub call: Option<crate::agent::sdk::AgentToolCallRecord>,
+    pub call: Option<daily_agent_core::AgentToolCallRecord>,
 }
 
 impl PendingAsyncToolState {
@@ -418,8 +363,8 @@ impl PendingAsyncToolState {
         ok: bool,
         observation_text: String,
         metadata: serde_json::Value,
-    ) -> crate::agent::sdk::AgentToolObservation {
-        let observation = crate::agent::sdk::AgentToolObservation::resumed(
+    ) -> daily_agent_core::AgentToolObservation {
+        let observation = daily_agent_core::AgentToolObservation::resumed(
             self.tool_id.clone(),
             self.tool_name.clone(),
             self.rationale.clone(),
@@ -438,7 +383,6 @@ impl PendingAsyncToolState {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionStep {
     pub ply: usize,
@@ -452,14 +396,11 @@ pub struct DecisionStep {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTurnView {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub acp_session_start: Option<AcpSessionStart>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub worker_event: Option<i64>,
     pub id: u64,
     pub prompt: String,
@@ -499,7 +440,6 @@ impl From<&AgentTurn> for AgentTurnView {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentEventViewKind {
     UserInput,
@@ -512,7 +452,6 @@ pub enum AgentEventViewKind {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentEventViewStatus {
     InProgress,
@@ -522,7 +461,6 @@ pub enum AgentEventViewStatus {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentEventView {
     pub id: String,
@@ -673,7 +611,6 @@ impl AgentEventView {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentEventViewMergeStrategy {
     Replace,
@@ -682,7 +619,6 @@ pub enum AgentEventViewMergeStrategy {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentEventViewPatch {
     pub view: AgentEventView,
@@ -696,7 +632,6 @@ impl AgentEventViewPatch {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryEntry {
     pub id: u64,
@@ -707,7 +642,6 @@ pub struct MemoryEntry {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
     System,
@@ -732,25 +666,20 @@ impl MemoryKind {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorkspaceNodeInput {
     pub parent_id: u64,
     pub kind: WorkspaceNodeKind,
     pub name: String,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub checkout_id: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub plugin_id: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct RenameWorkspaceNodeInput {
     pub node_id: u64,
@@ -758,7 +687,6 @@ pub struct RenameWorkspaceNodeInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct MoveWorkspaceNodeInput {
     pub node_id: u64,
@@ -767,39 +695,32 @@ pub struct MoveWorkspaceNodeInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteWorkspaceNodeInput {
     pub node_id: u64,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct OpenSessionInput {
     pub session_id: u64,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAgentAppInput {
     pub name: String,
     pub system_prompt: String,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness_kind: Option<crate::harness::HarnessKind>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness_id: Option<String>,
     #[serde(default)]
     pub auth_config_id: Option<String>,
     pub model: String,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub thought_level: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub permission_mode: Option<crate::harness::HarnessPermissionMode>,
     pub temperature: f32,
     #[serde(default)]
@@ -813,26 +734,21 @@ pub struct CreateAgentAppInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAgentAppInput {
     pub id: u64,
     pub name: String,
     pub system_prompt: String,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness_kind: Option<crate::harness::HarnessKind>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness_id: Option<String>,
     #[serde(default)]
     pub auth_config_id: Option<String>,
     pub model: String,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub thought_level: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub permission_mode: Option<crate::harness::HarnessPermissionMode>,
     pub temperature: f32,
     #[serde(default)]
@@ -846,14 +762,12 @@ pub struct UpdateAgentAppInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteAgentAppInput {
     pub id: u64,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct BindSessionAgentInput {
     pub session_id: u64,
@@ -861,32 +775,21 @@ pub struct BindSessionAgentInput {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct RunSessionTurnInput {
     pub session_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub request_id: Option<String>,
     pub text: String,
     #[serde(default)]
     pub images: Vec<TurnImageInput>,
     #[serde(default)]
-    #[cfg_attr(
-        feature = "ts",
-        ts(
-            optional,
-            type = "{ pluginId: string; kind: string; id: string } | null"
-        )
-    )]
     pub(crate) object: Option<crate::capabilities::ObjectRef>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub prompt_id: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ResumeRunInput {
     pub session_id: u64,
@@ -907,7 +810,6 @@ fn is_false(value: &bool) -> bool {
 }
 
 #[derive(Deserialize, Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnImageInput {
     pub name: Option<String>,
@@ -961,7 +863,6 @@ impl TurnImageInput {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ContextRootOption {
     pub path: String,
@@ -969,40 +870,30 @@ pub struct ContextRootOption {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSessionState {
     pub id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(skip))]
     pub(crate) worker_binding: Option<super::composition::WorkerSessionBinding>,
     pub title: String,
     pub agent_app_id: Option<u64>,
     #[serde(default)]
     pub last_agent_app_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub auth_config_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub thought_level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub permission_mode: Option<crate::harness::HarnessPermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub checkout_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub plugin_id: Option<String>,
     pub messages: Vec<DialogueMessage>,
     /// Older messages folded into a summary; they are no longer replayed to the model.
@@ -1013,10 +904,8 @@ pub struct ChatSessionState {
     pub updated_at: u64,
     pub running_turn_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub external_harness_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub external_session_id: Option<String>,
     pub next_message_id: u64,
     pub next_memory_id: u64,
@@ -1025,7 +914,6 @@ pub struct ChatSessionState {
 
 /// An LLM summary of a chat session's messages up to and including `through_message_id`.
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatHistorySummary {
     pub content: String,

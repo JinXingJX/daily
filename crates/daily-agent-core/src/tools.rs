@@ -95,7 +95,6 @@ enum ToolDelegation {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DynamicAgentToolDefinition {
     pub id: String,
@@ -106,7 +105,6 @@ pub struct DynamicAgentToolDefinition {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DynamicAgentToolExecution {
     Sync {
@@ -382,7 +380,6 @@ impl AgentToolResult {
 /// How one tool call appeared in the model's response, kept with its result so the round can
 /// be sent back to the model in the provider's native tool-call format.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AgentToolCallRecord {
     /// The provider's id of the call, or a generated one.
     pub call_id: String,
@@ -413,7 +410,6 @@ fn is_false(value: &bool) -> bool {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AgentToolObservation {
     pub tool_id: String,
     pub tool_name: String,
@@ -425,7 +421,6 @@ pub struct AgentToolObservation {
     /// Absent on runtime notes, summaries and observations saved by older versions; those are
     /// shown to the model as plain text instead of a native tool round.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub call: Option<AgentToolCallRecord>,
 }
 

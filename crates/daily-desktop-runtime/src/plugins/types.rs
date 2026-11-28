@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifestView {
     pub identifier: String,
@@ -30,7 +29,6 @@ pub struct PluginManifestView {
 
 /// When the host loads a plugin module and runs its `activate`.
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub enum PluginActivation {
     /// When the workspace opens, for plugins with background work.
@@ -41,7 +39,6 @@ pub enum PluginActivation {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum PluginSourceKind {
     BuiltIn,
@@ -50,21 +47,16 @@ pub enum PluginSourceKind {
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginContributions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub task_kinds: Option<Vec<String>>,
     pub renderers: Vec<PluginRendererContribution>,
     pub agent_tools: Vec<PluginAgentToolContribution>,
-    #[cfg_attr(feature = "ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<PluginToolContribution>>,
-    #[cfg_attr(feature = "ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompts: Option<Vec<PluginPromptContribution>>,
-    #[cfg_attr(feature = "ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<PluginSkillContribution>>,
     pub views: Vec<PluginViewContribution>,
@@ -86,7 +78,6 @@ impl PluginContributions {
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginSkillContribution {
     pub id: String,
@@ -96,7 +87,6 @@ pub struct PluginSkillContribution {
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginToolContribution {
     pub id: String,
@@ -111,7 +101,6 @@ pub struct PluginToolContribution {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum PluginToolEffect {
     Read,
@@ -121,7 +110,6 @@ pub enum PluginToolEffect {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginPromptContribution {
     pub id: String,
@@ -133,7 +121,6 @@ pub struct PluginPromptContribution {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginRendererContribution {
     pub id: String,
@@ -144,7 +131,6 @@ pub struct PluginRendererContribution {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginAgentToolContribution {
     pub id: String,
@@ -155,7 +141,6 @@ pub struct PluginAgentToolContribution {
 
 /// A page the plugin adds to the app rail; the plugin module mounts it by id.
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginViewContribution {
     pub id: String,
@@ -165,7 +150,6 @@ pub struct PluginViewContribution {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginThemeContribution {
     pub id: String,
@@ -173,7 +157,6 @@ pub struct PluginThemeContribution {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginHookContribution {
     pub id: String,
@@ -182,7 +165,6 @@ pub struct PluginHookContribution {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginEventViewParserContribution {
     pub id: String,
@@ -195,7 +177,6 @@ pub struct PluginEventViewParserContribution {
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginEventViewParserSupport {
     pub event_kinds: Vec<String>,
@@ -215,7 +196,6 @@ impl PluginEventViewParserSupport {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginSnapshot {
     pub installed: Vec<PluginManifestView>,
@@ -226,7 +206,6 @@ pub struct PluginSnapshot {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginEventViewParserRegistration {
     pub plugin_id: String,
@@ -234,7 +213,6 @@ pub struct PluginEventViewParserRegistration {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginMarketplaceEntry {
     pub plugin: PluginManifestView,
@@ -247,7 +225,6 @@ pub struct PluginMarketplaceEntry {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginRuntimeError {
     pub plugin_id: String,
@@ -256,7 +233,6 @@ pub struct PluginRuntimeError {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDevPluginRef {
     pub plugin_id: String,
@@ -265,21 +241,18 @@ pub struct LocalDevPluginRef {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct InstallPluginInput {
     pub plugin_id: String,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginIdInput {
     pub plugin_id: String,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SavePluginSettingsInput {
     pub plugin_id: String,
@@ -288,7 +261,6 @@ pub struct SavePluginSettingsInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct InstallLocalDevPluginInput {
     pub manifest_path: String,

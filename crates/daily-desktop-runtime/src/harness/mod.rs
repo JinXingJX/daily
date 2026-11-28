@@ -44,7 +44,6 @@ pub fn preset_thought_levels() -> Vec<String> {
 static NEXT_INTERACTION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HarnessKind {
     #[default]
@@ -92,7 +91,6 @@ impl HarnessKind {
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HarnessPermissionMode {
     #[default]
@@ -103,7 +101,6 @@ pub enum HarnessPermissionMode {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct HarnessConfig {
     pub id: String,
@@ -117,7 +114,6 @@ pub struct HarnessConfig {
     pub models: Vec<String>,
     pub thought_levels: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub default_thought_level: Option<String>,
     pub permission_mode: HarnessPermissionMode,
     pub expose_mcp: bool,
@@ -319,7 +315,6 @@ fn dedupe_strings(items: Vec<String>) -> Vec<String> {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessStatusView {
     pub id: String,
@@ -327,29 +322,22 @@ pub struct HarnessStatusView {
     pub available: bool,
     pub authenticated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub binary_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub agent_name: Option<String>,
     pub models: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub default_model: Option<String>,
     pub thought_levels: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub default_thought_level: Option<String>,
     pub supports_mcp_acp: bool,
     pub supports_mcp_http: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub auth_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<String>,
 }
 
@@ -378,7 +366,6 @@ impl HarnessStatusView {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessInteractionOption {
     pub option_id: String,
@@ -387,7 +374,6 @@ pub struct HarnessInteractionOption {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessInteractionEvent {
     pub request_id: String,
@@ -396,86 +382,70 @@ pub struct HarnessInteractionEvent {
     pub harness_id: String,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub raw_input: Option<Value>,
     pub options: Vec<HarnessInteractionOption>,
     pub resolved: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct RespondHarnessInteractionInput {
     pub request_id: String,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub option_id: Option<String>,
     #[serde(default)]
     pub cancelled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SaveHarnessConfigInput {
     pub config: HarnessConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteHarnessConfigInput {
     pub id: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeHarnessInput {
     pub harness_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessAvailabilityView {
     pub id: String,
     pub kind: HarnessKind,
     pub binary_found: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub binary_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SetDefaultHarnessInput {
     pub harness_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SetSessionRuntimeInput {
     pub session_id: u64,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness_id: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub auth_config_id: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub model: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub thought_level: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub permission_mode: Option<HarnessPermissionMode>,
     #[serde(default)]
     pub persist_as_default: bool,

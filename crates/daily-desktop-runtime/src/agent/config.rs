@@ -13,7 +13,6 @@ pub struct AgentConfig {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentConfigView {
     pub system_prompt: String,

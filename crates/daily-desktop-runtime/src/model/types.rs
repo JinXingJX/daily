@@ -2,7 +2,6 @@ pub use daily_agent_providers::types::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelAuthConfig {
     pub id: String,
@@ -192,7 +191,6 @@ pub struct ModelConfig {
 
 /// Redacted snapshot view of a [`ModelAuthConfig`]: never exposes raw `api_key` secrets.
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelAuthConfigView {
     pub id: String,
@@ -209,7 +207,6 @@ pub struct ModelAuthConfigView {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfigView {
     pub auth_config_id: String,
@@ -224,26 +221,6 @@ pub struct ModelConfigView {
 }
 
 impl ModelConfig {
-    /// A configuration for one provider endpoint and model, outside of Daily's settings files.
-    pub fn for_provider(
-        provider_kind: ModelProviderKind,
-        base_url: impl Into<String>,
-        model: impl Into<String>,
-        api_key: impl Into<String>,
-    ) -> Self {
-        Self {
-            auth_config_id: String::new(),
-            auth_configs: Vec::new(),
-            provider_kind,
-            base_url: base_url.into(),
-            model: model.into(),
-            api_key: api_key.into(),
-            codex_home: None,
-            temperature: 0.2,
-            max_output_tokens: 32_000,
-        }
-    }
-
     pub fn seeded() -> Self {
         let auth_config = ModelAuthConfig::codex_default();
         Self {

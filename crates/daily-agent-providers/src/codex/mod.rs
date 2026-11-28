@@ -128,7 +128,6 @@ impl ModelAdapter for CodexLoginAdapter {
 
 #[cfg(feature = "login")]
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexAuthStatusView {
     pub provider: String,
@@ -147,7 +146,6 @@ pub struct CodexAuthStatusView {
 
 #[cfg(feature = "login")]
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StartCodexLoginInput {
     pub codex_home: Option<String>,
@@ -155,7 +153,6 @@ pub struct StartCodexLoginInput {
 
 #[cfg(feature = "login")]
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexLoginStartView {
     pub pid: u32,

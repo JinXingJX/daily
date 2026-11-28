@@ -10,7 +10,6 @@
 //! `AgentStore::plugin_agent_sessions`.
 
 use crate::agent::compaction::{estimate_tokens, truncate_middle};
-use crate::agent::sdk::AgentToolObservation;
 use crate::agent::AgentEventView;
 use crate::fs_utils::sandbox::sanitize_plugin_file_name;
 use crate::fs_utils::{atomic_write, read_limited_utf8};
@@ -18,6 +17,7 @@ use crate::limits::{MAX_PLUGIN_AGENT_SESSIONS, MAX_PLUGIN_AGENT_SESSION_BYTES};
 use crate::model::{ModelMessage, ModelMessageRole};
 use crate::state::sessions::summarize_title;
 use crate::util::{unique_stamp, unix_timestamp};
+use daily_agent_core::{AgentToolObservation, AgentToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -179,7 +179,7 @@ pub(crate) struct PluginAgentSession {
     pub(crate) summary: Option<SessionSummary>,
     /// Agents-as-tools created in this session; later tasks can call them again.
     #[serde(default)]
-    pub(crate) agent_tools: Vec<crate::agent::sdk::AgentToolSpec>,
+    pub(crate) agent_tools: Vec<AgentToolSpec>,
     #[serde(default)]
     pub(crate) entries: Vec<SessionEntry>,
 }

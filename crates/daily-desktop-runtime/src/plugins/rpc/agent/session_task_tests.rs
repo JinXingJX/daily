@@ -34,7 +34,8 @@ fn recursive_task_options_are_bounded_and_model_bindings_are_checked_by_the_host
     assert!(build_plugin_agent_task(
         state,
         &pending,
-        crate::model::ModelConfig::seeded(),
+        &state.http,
+        &crate::model::ModelConfig::seeded(),
         Vec::new(),
         Vec::new(),
         1,
@@ -376,7 +377,12 @@ fn sub_agent_steps_are_scoped_under_the_parent_call() {
             stop_reason: Default::default(),
         }),
     };
-    apply_plugin_task_event_view(&mut views, "task", &event);
+    apply_plugin_task_event_view(
+        &mut views,
+        "task",
+        &event,
+        crate::model::ModelProviderKind::OpenAiCompatible,
+    );
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].id, "task-ply-3-sub-drafter-final");
     assert_eq!(views[0].metadata["subAgent"]["name"], "执笔");
@@ -500,6 +506,7 @@ fn tool_steps_keep_their_input_and_complete_across_segments() {
             tool_name: tool.tool_name.clone(),
             input: tool.input.clone(),
         },
+        crate::model::ModelProviderKind::OpenAiCompatible,
     );
     let patches = apply_plugin_task_event_view(
         &mut views,
@@ -515,6 +522,7 @@ fn tool_steps_keep_their_input_and_complete_across_segments() {
             observations: Vec::new(),
             call: None,
         },
+        crate::model::ModelProviderKind::OpenAiCompatible,
     );
     assert_eq!(views.len(), 1);
     assert!(views[0].content.contains("worldview"));
@@ -542,6 +550,7 @@ fn tool_steps_keep_their_input_and_complete_across_segments() {
             ply: 2,
             text: "思".into(),
         },
+        crate::model::ModelProviderKind::OpenAiCompatible,
     );
     assert_eq!(chunk[0].view.content, "思");
     let chunk = apply_plugin_task_event_view(
@@ -551,6 +560,7 @@ fn tool_steps_keep_their_input_and_complete_across_segments() {
             ply: 2,
             text: "考".into(),
         },
+        crate::model::ModelProviderKind::OpenAiCompatible,
     );
     assert!(matches!(
         chunk[0].merge,

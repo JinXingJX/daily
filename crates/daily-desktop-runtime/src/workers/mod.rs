@@ -15,12 +15,12 @@ pub(crate) use threads::{
 };
 
 use self::threads::{find_workers, runs};
-use crate::agent::sdk::{AgentTool, AgentToolExecution, AgentToolResult};
 use crate::agent::{AgentStore, RunSessionTurnInput};
 use crate::capabilities::ObjectRef;
 use crate::plugins::rpc::{agent, agent_session};
 use crate::runtime::context::RuntimeContext;
 use crate::tasks::handle_rpc;
+use daily_agent_core::{AgentTool, AgentToolExecution, AgentToolResult};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

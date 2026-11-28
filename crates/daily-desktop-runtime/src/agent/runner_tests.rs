@@ -1,13 +1,66 @@
-use super::run_loop::{build_task_messages, transcript_messages};
 use super::*;
 use crate::model::test_support::{scripted_server, Recorded, Reply};
 use crate::model::{
-    ModelCompletionRequest, ModelCompletionResponse, ModelError, ModelMessageRole,
-    ModelStreamChunk, ModelToolCall,
+    ModelCompletionRequest, ModelCompletionResponse, ModelConfig, ModelError, ModelMessage,
+    ModelMessageRole, ModelProviderKind, ModelStopReason, ModelStreamChunk, ModelToolCall,
 };
+use daily_agent_core::transcript::{build_task_messages, transcript_messages};
+use daily_agent_core::{
+    agent_tool_from_dynamic, validate_agent_tool_spec, AgentContextBlock, AgentTask,
+    AgentTaskEvent, AgentTaskOutcome, AgentTaskRunResult, AgentTool, AgentToolCall,
+    AgentToolCallRecord, AgentToolExecution, AgentToolObservation, AgentToolResult, AgentToolSpec,
+    DynamicAgentToolDefinition, DynamicAgentToolExecution, ObservationBudget, SubAgentConfig,
+    MAX_SUB_AGENTS,
+};
+use daily_agent_providers::{ModelAdapter, ProviderModel};
+use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+const FORCE_FINAL_NOTE: &str =
+    "The step budget for this request is used up. Give the final answer now, without calling tools.";
+
+fn bound_adapter(
+    config: &ModelConfig,
+    adapter: Arc<dyn ModelAdapter>,
+    session_id: Option<u64>,
+    turn_id: Option<u64>,
+) -> Arc<dyn daily_agent_core::model::Model> {
+    let mut provider_config = config.provider_config();
+    provider_config.provider_kind = adapter.kind();
+    Arc::new(
+        ProviderModel::with_adapter(http(), provider_config, adapter)
+            .with_request_context(session_id, turn_id),
+    )
+}
+
+async fn run_task(
+    task: AgentTask,
+    checkpoint_ref: Option<String>,
+) -> Result<AgentTaskOutcome, AgentError> {
+    match prepare_run(task, checkpoint_ref, ResumeAction::Continue)
+        .await?
+        .run_until_pause(|_| Ok(()))
+        .await?
+    {
+        AgentTaskRunResult::Completed(outcome) => Ok(outcome),
+        AgentTaskRunResult::Paused(pause) => Err(AgentError::Output(format!(
+            "Agent task paused while waiting for async tool {} ({}).",
+            pause.tool_name, pause.tool_id
+        ))),
+    }
+}
+
+async fn run_until_pause<F>(task: AgentTask, emit: F) -> Result<AgentTaskRunResult, AgentError>
+where
+    F: FnMut(AgentTaskEvent) -> Result<(), String> + Send,
+{
+    prepare_run(task, None, ResumeAction::Continue)
+        .await?
+        .run_until_pause(emit)
+        .await
+}
 
 #[tokio::test]
 async fn persisted_desktop_run_rebinds_credentials_and_keeps_completed_tool_results() {
@@ -23,7 +76,7 @@ async fn persisted_desktop_run_rebinds_credentials_and_keeps_completed_tool_resu
         async fn complete(
             &self,
             _: &Client,
-            _: &ModelConfig,
+            _: &daily_agent_providers::ModelConfig,
             request: &ModelCompletionRequest,
             _: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
         ) -> Result<ModelCompletionResponse, ModelError> {
@@ -67,31 +120,30 @@ async fn persisted_desktop_run_rebinds_credentials_and_keeps_completed_tool_resu
     let mut config = ModelConfig::seeded();
     config.api_key = "credential-must-never-be-persisted".into();
     config.base_url = "https://fixture.invalid/v1?private=endpoint-secret".into();
-    let mut task = AgentTask::new("persisted", config.clone(), "work");
-    task.model_adapter = Some(adapter.clone());
-    task.tools = vec![tool.clone()];
-    task.execution = Some(daily_agent_core::RunContext::new_with_store(
+    let mut task = AgentTask::new(
         "persisted",
-        Default::default(),
-        store.clone(),
-    ));
-    let id = task.execution.as_ref().unwrap().identity.run_id.clone();
-    assert!(run_agent_task(&http(), task, |_| Ok(())).await.is_err());
+        bound_adapter(&config, adapter.clone(), None, None),
+        "work",
+    );
+    task.tools = vec![tool.clone()];
+    task.execution = RunContext::new_with_store("persisted", Default::default(), store.clone());
+    let id = task.execution.identity.run_id.clone();
+    assert!(run_task(task, None).await.is_err());
     let checkpoint = store.load(&id).await.unwrap().unwrap();
     let raw = serde_json::to_string(&checkpoint).unwrap();
     assert!(!raw.contains("credential-must-never-be-persisted"));
     assert!(!raw.contains("endpoint-secret"));
     config.api_key = "replacement-credential".into();
-    let mut resumed = AgentTask::new("persisted", config.clone(), "work");
-    resumed.model_adapter = Some(adapter.clone());
-    resumed.tools = vec![tool.clone()];
-    resumed.checkpoint_ref = Some(id.clone());
-    resumed.execution = Some(daily_agent_core::RunContext::new_with_store(
+    let mut resumed = AgentTask::new(
         "persisted",
-        Default::default(),
-        store.clone(),
-    ));
-    let prepared = resumed.prepare(&http()).await.unwrap();
+        bound_adapter(&config, adapter.clone(), None, None),
+        "work",
+    );
+    resumed.tools = vec![tool.clone()];
+    resumed.execution = RunContext::new_with_store("persisted", Default::default(), store.clone());
+    let prepared = prepare_run(resumed, Some(id.clone()), ResumeAction::Continue)
+        .await
+        .unwrap();
     let context = prepared.execution();
     assert!(matches!(
         prepared.run_until_pause(|_| Ok(())).await.unwrap(),
@@ -101,18 +153,17 @@ async fn persisted_desktop_run_rebinds_credentials_and_keeps_completed_tool_resu
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 3);
     assert_eq!(context.budget().model_requests, 3);
     // Simulate losing the desktop commit after the SDK had completed.
-    let mut recovered = AgentTask::new("persisted", config, "work");
-    recovered.model_adapter = Some(adapter.clone());
+    let mut recovered = AgentTask::new(
+        "persisted",
+        bound_adapter(&config, adapter.clone(), None, None),
+        "work",
+    );
     recovered.tools = vec![tool];
-    let mut execution =
-        daily_agent_core::RunContext::new_with_store("persisted", Default::default(), store);
+    let mut execution = RunContext::new_with_store("persisted", Default::default(), store);
     execution.identity.run_id = id;
-    recovered.execution = Some(execution);
+    recovered.execution = execution;
     assert_eq!(
-        run_agent_task(&http(), recovered, |_| Ok(()))
-            .await
-            .unwrap()
-            .final_text,
+        run_task(recovered, None).await.unwrap().final_text,
         "recovered"
     );
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 3);
@@ -130,7 +181,7 @@ async fn desktop_correlation_ids_are_kept_off_compaction_requests() {
         async fn complete(
             &self,
             _: &Client,
-            _: &ModelConfig,
+            _: &daily_agent_providers::ModelConfig,
             request: &ModelCompletionRequest,
             _: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
         ) -> Result<ModelCompletionResponse, ModelError> {
@@ -142,10 +193,11 @@ async fn desktop_correlation_ids_are_kept_off_compaction_requests() {
         }
     }
     let adapter = Arc::new(RecordingAdapter(Mutex::new(Vec::new())));
-    let mut task = AgentTask::new("chat.turn", ModelConfig::seeded(), "Hello");
-    task.session_id = Some(41);
-    task.turn_id = Some(7);
-    task.model_adapter = Some(adapter.clone());
+    let mut task = AgentTask::new(
+        "chat.turn",
+        bound_adapter(&ModelConfig::seeded(), adapter.clone(), Some(41), Some(7)),
+        "Hello",
+    );
     task.prior_tool_observations = vec![
         AgentToolObservation::runtime_message("earlier context"),
         AgentToolObservation::runtime_message("recent context"),
@@ -154,7 +206,7 @@ async fn desktop_correlation_ids_are_kept_off_compaction_requests() {
         max_tokens: 1,
         keep_recent: 1,
     });
-    run_agent_task(&http(), task, |_| Ok(())).await.unwrap();
+    run_task(task, None).await.unwrap();
     let requests = adapter.0.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(
@@ -232,23 +284,26 @@ fn tools() -> Vec<AgentTool> {
 }
 
 fn task(base_url: String, agents: Vec<AgentToolSpec>) -> AgentTask {
-    AgentTask {
-        system_prompt: "parent system".into(),
-        final_instructions: "final".into(),
-        context: vec![AgentContextBlock::new("Samples", "sample text")],
-        tools: tools(),
-        max_iterations: 8,
-        observation_budget: None,
-        max_output_tokens: 256,
-        stream: false,
-        sub_agents: SubAgentConfig {
-            allow_create: true,
-            isolate_context: false,
-            scope_item_schema: None,
-            agents,
-        },
-        ..AgentTask::new("test", model(base_url), "do the job")
-    }
+    let mut task = AgentTask::new(
+        "test",
+        provider_model(http(), &model(base_url), None, None),
+        "do the job",
+    );
+    task.system_prompt = "parent system".into();
+    task.final_instructions = "final".into();
+    task.context = vec![AgentContextBlock::new("Samples", "sample text")];
+    task.tools = tools();
+    task.max_iterations = 8;
+    task.observation_budget = None;
+    task.max_output_tokens = 256;
+    task.stream = false;
+    task.sub_agents = SubAgentConfig {
+        allow_create: true,
+        isolate_context: false,
+        scope_item_schema: None,
+        agents,
+    };
+    task
 }
 
 fn messages(request: &Recorded) -> &Vec<Value> {
@@ -268,10 +323,7 @@ fn tool_names(request: &Recorded) -> Vec<String> {
 }
 
 async fn completed(task: AgentTask) -> AgentTaskOutcome {
-    match run_agent_task_until_pause(&http(), task, |_| Ok(()))
-        .await
-        .unwrap()
-    {
+    match run_until_pause(task, |_| Ok(())).await.unwrap() {
         AgentTaskRunResult::Completed(outcome) => outcome,
         AgentTaskRunResult::Paused(_) => panic!("expected completion"),
     }
@@ -451,7 +503,7 @@ async fn a_pause_in_the_middle_of_a_round_resumes_with_every_call_answered() {
         text("finished"),
     ])
     .await;
-    let first = run_agent_task_until_pause(&http(), task(url.clone(), Vec::new()), |_| Ok(()))
+    let first = run_until_pause(task(url.clone(), Vec::new()), |_| Ok(()))
         .await
         .unwrap();
     let AgentTaskRunResult::Paused(pause) = first else {
@@ -520,8 +572,7 @@ async fn failures_carry_a_machine_readable_code() {
         tool_call("t_lookup", json!({})),
     ])
     .await;
-    let run =
-        |task: AgentTask| async { run_agent_task_until_pause(&http(), task, |_| Ok(())).await };
+    let run = |task: AgentTask| async { run_until_pause(task, |_| Ok(())).await };
 
     let auth = run(task(url.clone(), Vec::new())).await.err().unwrap();
     assert_eq!(auth.code(), "model_auth");
@@ -540,12 +591,10 @@ async fn failures_carry_a_machine_readable_code() {
         "step_budget_exhausted"
     );
 
-    let stopped = run_agent_task_until_pause(&http(), task(url, Vec::new()), |_| {
-        Err("Stopped.".to_string())
-    })
-    .await
-    .err()
-    .unwrap();
+    let stopped = run_until_pause(task(url, Vec::new()), |_| Err("Stopped.".to_string()))
+        .await
+        .err()
+        .unwrap();
     assert_eq!(stopped.code(), "stopped");
 }
 
@@ -564,7 +613,7 @@ impl ModelAdapter for ScriptedAdapter {
     async fn complete(
         &self,
         _http: &Client,
-        _config: &ModelConfig,
+        _config: &daily_agent_providers::ModelConfig,
         request: &ModelCompletionRequest,
         _on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
     ) -> Result<ModelCompletionResponse, ModelError> {
@@ -599,7 +648,12 @@ async fn a_task_can_run_on_a_custom_adapter_and_replays_its_opaque_items() {
         seen: seen.clone(),
     };
     let mut task = task("http://unused".into(), Vec::new());
-    task.model_adapter = Some(Arc::new(adapter));
+    task.model = bound_adapter(
+        &model("http://unused".into()),
+        Arc::new(adapter),
+        None,
+        None,
+    );
     let outcome = completed(task).await;
     // JSON answers are also available parsed.
     assert_eq!(outcome.final_value, json!({ "ok": true }));
@@ -789,7 +843,7 @@ mod sub_agents {
         ])
         .await;
         let mut defined = Vec::new();
-        let result = run_agent_task_until_pause(&http(), task(url, Vec::new()), |event| {
+        let result = run_until_pause(task(url, Vec::new()), |event| {
             if let AgentTaskEvent::AgentDefined { spec, .. } = event {
                 defined.push(spec);
             }
@@ -833,10 +887,9 @@ mod sub_agents {
             text("all done"),
         ])
         .await;
-        let first =
-            run_agent_task_until_pause(&http(), task(url.clone(), vec![writer_spec()]), |_| Ok(()))
-                .await
-                .unwrap();
+        let first = run_until_pause(task(url.clone(), vec![writer_spec()]), |_| Ok(()))
+            .await
+            .unwrap();
         let AgentTaskRunResult::Paused(pause) = first else {
             panic!("expected a pause")
         };
@@ -865,7 +918,7 @@ mod sub_agents {
         resumed.prior_tool_observations = pause.observations;
         resumed.resume_sub_agent = Some(frame);
         let mut sub_events = 0;
-        let second = run_agent_task_until_pause(&http(), resumed, |event| {
+        let second = run_until_pause(resumed, |event| {
             if matches!(event, AgentTaskEvent::SubAgent { .. }) {
                 sub_events += 1;
             }

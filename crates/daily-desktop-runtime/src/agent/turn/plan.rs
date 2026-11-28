@@ -3,13 +3,13 @@
 
 use crate::agent;
 use crate::agent::composition::AgentSpec;
-use crate::agent::sdk::AgentToolObservation;
 use crate::agent::turn::hooks::HookContext;
 use crate::agent::types::{AgentTurn, ChatSessionState};
 use crate::agent::{AgentHookConfig, AgentStore, TurnImageInput, TurnRuntimeInput};
 use crate::limits::{MAX_TURN_IMAGES, MAX_TURN_TEXT_BYTES};
 use crate::model::ModelInlineImage;
 use crate::state::AppState;
+use daily_agent_core::AgentToolObservation;
 use serde_json::Value;
 use std::path::PathBuf;
 

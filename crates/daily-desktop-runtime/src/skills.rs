@@ -91,7 +91,6 @@ pub(crate) fn get(store: &AgentStore, plugin_ids: &[String], id: &str) -> Result
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedSkillView {
     pub id: String,

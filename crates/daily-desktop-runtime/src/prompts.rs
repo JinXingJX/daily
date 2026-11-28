@@ -214,8 +214,8 @@ fn delete_personal(db: &Connection, input: Value) -> Result<Value, String> {
 
 pub(crate) fn tools(
     app: &crate::runtime::context::RuntimeContext,
-) -> Vec<crate::agent::sdk::AgentTool> {
-    use crate::agent::sdk::{AgentTool, AgentToolExecution, AgentToolResult};
+) -> Vec<daily_agent_core::AgentTool> {
+    use daily_agent_core::{AgentTool, AgentToolExecution, AgentToolResult};
     let store = app.state();
     let get_store = store.clone();
     vec![

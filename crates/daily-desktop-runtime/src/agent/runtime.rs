@@ -1,10 +1,7 @@
 use super::compaction::estimate_tokens;
 use super::config::AgentConfig;
 use super::events::AgentEvent;
-use super::sdk::{
-    agent_tool_from_dynamic, AgentContextBlock, AgentTask, AgentTaskEvent, AgentTaskRunResult,
-    AgentTaskTraceStep, AgentToolObservation, DynamicAgentToolDefinition, ObservationBudget,
-};
+use super::runner::{prepare_run, provider_kind_from_identity, provider_model};
 use super::tools::{recent_working_memory, WorkingMemoryItem};
 use super::types::{ChatHistorySummary, DialogueMessage, MemoryEntry, MessageRole, TurnCheckpoint};
 use super::workspace_tools::workspace_tools;
@@ -13,12 +10,17 @@ use crate::limits::{
     CHAT_OBSERVATION_BUDGET_TOKENS,
 };
 use crate::model::{ModelConfig, ModelInlineImage, ModelMessage, ModelStopReason};
+use daily_agent_core::{
+    agent_tool_from_dynamic, AgentContextBlock, AgentTask, AgentTaskEvent, AgentTaskRunResult,
+    AgentTaskTraceStep, AgentTool, AgentToolObservation, DynamicAgentToolDefinition,
+    ObservationBudget, RunContext, SubAgentConfig,
+};
 use reqwest::Client;
 use serde_json::Value;
 
 pub struct TurnRuntimeInput {
     pub capability_resume: Option<daily_agent_core::checkpoint::ResumeAction>,
-    pub host_tools: Vec<super::sdk::AgentTool>,
+    pub host_tools: Vec<AgentTool>,
     pub execution: Option<daily_agent_core::RunContext>,
     pub runtime_checkpoint: Option<String>,
     pub agent: AgentConfig,
@@ -85,69 +87,64 @@ where
             .into_iter()
             .map(agent_tool_from_dynamic),
     );
-    let task = AgentTask {
-        checkpoint_ref: input.runtime_checkpoint.clone(),
-        execution: input.execution,
-        checkpoint: None,
-        resume_action: input
-            .capability_resume
-            .unwrap_or(daily_agent_core::checkpoint::ResumeAction::Continue),
-        agent_definitions: Default::default(),
-        model_bindings: Default::default(),
-        name: "chat.turn".into(),
-        session_id: Some(session_id),
-        turn_id: Some(turn_id),
-        model: input.model.clone(),
-        model_adapter: None,
-        system_prompt: input.agent.system_prompt.clone(),
-        user_prompt: prompt.trim().to_string(),
-        final_instructions:
-            "For a chat turn, the final answer is plain text ready to show to the user.".into(),
-        context: vec![AgentContextBlock::new(
-            "Working memory",
-            format_memory_for_prompt(&working_memory),
-        )],
-        conversation: chat_history(
-            &input.dialogue,
-            input.history_summary.as_ref(),
-            turn_id,
-            input.agent.dialogue_window as usize,
-            CHAT_HISTORY_BUDGET_TOKENS,
-        ),
-        prior_tool_observations: input.prior_tool_observations.clone(),
-        tools,
-        max_iterations: (input.agent.max_iterations as usize).clamp(1, CHAT_MAX_ITERATIONS),
-        start_ply: input.start_ply.max(1),
-        observation_budget: Some(ObservationBudget {
-            max_tokens: CHAT_OBSERVATION_BUDGET_TOKENS,
-            keep_recent: CHAT_KEEP_RECENT_OBSERVATIONS,
-        }),
-        max_output_tokens: input.model.max_output_tokens,
-        temperature: input.model.temperature,
-        inline_images: input.request_images.clone(),
-        stream: true,
-        require_tool_before_final: false,
-        // A failed or mistaken tool call goes back to the model to correct.
-        continue_on_tool_error: true,
-        sub_agents: super::sdk::SubAgentConfig {
-            allow_create: native_chat,
-            isolate_context: native_chat,
-            scope_item_schema: native_chat.then(crate::capabilities::object_ref_schema),
-            ..Default::default()
-        },
-        allow_handoff: false,
-        resume_sub_agent: None,
+    let default_provider = input.model.provider_kind;
+    let model = provider_model(http.clone(), &input.model, Some(session_id), Some(turn_id));
+    let mut task = AgentTask::new("chat.turn", model, prompt.trim());
+    task.execution = input
+        .execution
+        .unwrap_or_else(|| RunContext::new("chat.turn", Default::default()));
+    task.system_prompt = input.agent.system_prompt.clone();
+    task.final_instructions =
+        "For a chat turn, the final answer is plain text ready to show to the user.".into();
+    task.context = vec![AgentContextBlock::new(
+        "Working memory",
+        format_memory_for_prompt(&working_memory),
+    )];
+    task.conversation = chat_history(
+        &input.dialogue,
+        input.history_summary.as_ref(),
+        turn_id,
+        input.agent.dialogue_window as usize,
+        CHAT_HISTORY_BUDGET_TOKENS,
+    );
+    task.prior_tool_observations = input.prior_tool_observations.clone();
+    task.tools = tools;
+    task.max_iterations = (input.agent.max_iterations as usize).clamp(1, CHAT_MAX_ITERATIONS);
+    task.start_ply = input.start_ply.max(1);
+    task.observation_budget = Some(ObservationBudget {
+        max_tokens: CHAT_OBSERVATION_BUDGET_TOKENS,
+        keep_recent: CHAT_KEEP_RECENT_OBSERVATIONS,
+    });
+    task.max_output_tokens = input.model.max_output_tokens;
+    task.temperature = input.model.temperature;
+    task.inline_images = input.request_images.clone();
+    task.stream = true;
+    task.require_tool_before_final = false;
+    // A failed or mistaken tool call goes back to the model to correct.
+    task.continue_on_tool_error = true;
+    task.sub_agents = SubAgentConfig {
+        allow_create: native_chat,
+        isolate_context: native_chat,
+        scope_item_schema: native_chat.then(crate::capabilities::object_ref_schema),
+        ..Default::default()
     };
 
-    let prepared = task.prepare(http).await;
-    let execution = prepared.as_ref().ok().map(|task| task.execution());
+    let prepared = prepare_run(
+        task,
+        input.runtime_checkpoint.clone(),
+        input
+            .capability_resume
+            .unwrap_or(daily_agent_core::checkpoint::ResumeAction::Continue),
+    )
+    .await;
+    let execution = prepared.as_ref().ok().map(|run| run.execution());
     // Mirrors the SDK's observation list so every tool result can be checkpointed.
     let mut observations = input.prior_tool_observations.clone();
     let mut selected = std::collections::HashMap::<String, (String, Value)>::new();
     let mut on_event = |event| match event {
         AgentTaskEvent::ModelRequestStarted {
             ply,
-            provider_kind,
+            provider,
             model,
         } => emit(AgentEvent::ModelRequestStarted {
             checkpoint: execution
@@ -163,7 +160,7 @@ where
             session_id,
             turn_id,
             ply,
-            provider_kind,
+            provider_kind: provider_kind_from_identity(&provider, default_provider),
             model,
         }),
         AgentTaskEvent::ModelStreamChunk { ply, text } => emit(AgentEvent::ModelStreamChunk {

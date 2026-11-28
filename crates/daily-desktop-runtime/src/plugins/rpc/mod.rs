@@ -163,32 +163,6 @@ pub(crate) fn rpc_method_spec(method: &str) -> Option<RpcMethodSpec> {
         .map(|(_, spec)| *spec)
 }
 
-#[cfg(all(test, feature = "ts"))]
-mod ts_export {
-    use super::PLUGIN_RPC_METHODS;
-    use std::path::{Path, PathBuf};
-
-    /// Writes the RPC method list consumed by the plugin SDK. Run through `npm run gen:protocol`.
-    #[test]
-    fn export_bindings_plugin_rpc_methods() {
-        let app_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let names = PLUGIN_RPC_METHODS
-            .iter()
-            .map(|(name, _)| format!("  \"{name}\","))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let source = format!(
-            "// Generated from daily-desktop-runtime `PLUGIN_RPC_METHODS`. Do not edit; run `npm run gen:protocol`.\n\
-             export const PLUGIN_RPC_METHODS = [\n{names}\n] as const;\n\n\
-             export type PluginRpcMethod = (typeof PLUGIN_RPC_METHODS)[number];\n"
-        );
-        let output = std::env::var_os("DAILY_PLUGIN_METHODS_EXPORT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| app_root.join("packages/plugin-sdk/src/methods.generated.ts"));
-        std::fs::write(output, source).unwrap();
-    }
-}
-
 pub(crate) async fn dispatch_plugin_host_rpc(
     store: Arc<AgentStore>,
     input: PluginHostRpcInput,

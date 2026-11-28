@@ -37,7 +37,6 @@ pub const DEFAULT_IMAGE_MODELS: [&str; 2] = ["gpt-image-1", "gpt-image-1-mini"];
 pub const DEFAULT_IMAGE_MODEL: &str = DEFAULT_IMAGE_MODELS[0];
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsScope {
     User,
@@ -56,7 +55,6 @@ impl SettingsScope {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct SettingsDocument {
     pub agent: AgentSettingsPatch,
@@ -71,7 +69,6 @@ pub struct SettingsDocument {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct ImageSettingsPatch {
     pub default_model: Option<String>,
@@ -80,7 +77,6 @@ pub struct ImageSettingsPatch {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ImageConfig {
     pub default_model: String,
@@ -100,7 +96,6 @@ impl Default for ImageConfig {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentSettingsPatch {
     pub system_prompt: Option<String>,
@@ -110,7 +105,6 @@ pub struct AgentSettingsPatch {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelSettingsPatch {
     pub model: Option<String>,
@@ -119,7 +113,6 @@ pub struct ModelSettingsPatch {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AuthSettingsPatch {
     pub selected_auth_config_id: Option<String>,
@@ -127,7 +120,6 @@ pub struct AuthSettingsPatch {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     pub precedence_note: String,
@@ -137,7 +129,6 @@ pub struct SettingsView {
 }
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveSettingsView {
     pub agent: AgentConfigView,
@@ -151,7 +142,6 @@ pub struct EffectiveSettingsView {
 /// deliberately omitted from [`SettingsView`] / workspace snapshots so raw files and keys
 /// are not broadcast on every state update.
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsScopeView {
     pub scope: SettingsScope,
@@ -162,7 +152,6 @@ pub struct SettingsScopeView {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSettingsFileInput {
     pub scope: SettingsScope,
@@ -170,7 +159,6 @@ pub struct SaveSettingsFileInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SaveCodexAuthSettingsInput {
     pub id: Option<String>,
@@ -184,13 +172,11 @@ pub struct SaveCodexAuthSettingsInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SaveAuthSettingsInput {
     pub config: ModelAuthConfig,
     /// Also make this configuration the default provider (the default when omitted).
     #[serde(default = "default_select")]
-    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub select: bool,
 }
 
@@ -199,7 +185,6 @@ fn default_select() -> bool {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteAuthSettingsInput {
     pub id: String,

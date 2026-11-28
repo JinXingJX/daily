@@ -52,7 +52,7 @@ fn model_choices(config: &ModelConfig) -> Value {
 
 /// Whether `model.invoke` can send images to this kind of provider.
 fn accepts_images(kind: ModelProviderKind) -> bool {
-    crate::model::adapter_for(kind).supports_images()
+    daily_agent_providers::adapter_for(kind).supports_images()
 }
 
 /// Points `config` at the selected provider and model. Unknown providers and models are rejected

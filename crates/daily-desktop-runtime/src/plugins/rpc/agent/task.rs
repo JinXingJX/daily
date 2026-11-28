@@ -74,14 +74,24 @@ pub(crate) async fn plugin_agent_task_start(
         let task = build_plugin_agent_task(
             state,
             &checkpoint,
-            model.clone(),
+            &http,
+            &model,
             Vec::new(),
             conversation,
             1,
             None,
         )?;
         let views = compaction_view.into_iter().collect();
-        run_plugin_agent_task_flow(http.clone(), task, &checkpoint.task_id, views, progress).await
+        run_plugin_agent_task_flow(
+            task,
+            checkpoint.runtime_run_id.clone(),
+            daily_agent_core::checkpoint::ResumeAction::Continue,
+            model.provider_kind,
+            &checkpoint.task_id,
+            views,
+            progress,
+        )
+        .await
     })
     .await;
     retain_interrupted_checkpoint(state, &checkpoint, &mut outcome).await;
@@ -155,13 +165,23 @@ pub(crate) async fn plugin_agent_task_retry(
         let task = build_plugin_agent_task(
             state,
             &pending,
-            model,
+            &http,
+            &model,
             pending.observations.clone(),
             conversation,
             start_ply,
             None,
         )?;
-        run_plugin_agent_task_flow(http, task, &task_id, Vec::new(), progress).await
+        run_plugin_agent_task_flow(
+            task,
+            pending.runtime_run_id.clone(),
+            daily_agent_core::checkpoint::ResumeAction::Continue,
+            model.provider_kind,
+            &task_id,
+            Vec::new(),
+            progress,
+        )
+        .await
     })
     .await;
     retain_interrupted_checkpoint(state, &pending, &mut outcome).await;
@@ -286,21 +306,33 @@ pub(super) async fn resume_task_run(
         .and_then(|link| SessionClaim::current(state, plugin_id, link));
     let mut outcome = until_stopped(claim.as_ref(), async {
         let conversation = session_replay(state, plugin_id, pending.session.as_ref())?;
-        let mut task = build_plugin_agent_task(
+        let task = build_plugin_agent_task(
             state,
             &pending,
-            model,
+            &http,
+            &model,
             observations,
             conversation,
             next_ply,
             sub_agent,
         )?;
-        if task.checkpoint.is_some() || task.checkpoint_ref.is_some() {
-            if let Some(action) = runtime_resume.clone() {
-                task.resume_action = action;
-            }
-        }
-        run_plugin_agent_task_flow(http, task, &task_id, resumed_views, progress).await
+        let resume_action = if pending.runtime_run_id.is_some() {
+            runtime_resume
+                .clone()
+                .unwrap_or(daily_agent_core::checkpoint::ResumeAction::Continue)
+        } else {
+            daily_agent_core::checkpoint::ResumeAction::Continue
+        };
+        run_plugin_agent_task_flow(
+            task,
+            pending.runtime_run_id.clone(),
+            resume_action,
+            model.provider_kind,
+            &task_id,
+            resumed_views,
+            progress,
+        )
+        .await
     })
     .await;
     retain_interrupted_checkpoint(state, &pending, &mut outcome).await;
@@ -435,10 +467,12 @@ pub(super) fn plugin_task_model(
     Ok((state.http.clone(), model))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_plugin_agent_task(
     state: &AgentStore,
     run: &PendingPluginAgentTaskRun,
-    model_config: ModelConfig,
+    http: &Client,
+    model_config: &ModelConfig,
     observations: Vec<AgentToolObservation>,
     conversation: Vec<ModelMessage>,
     start_ply: usize,
@@ -473,67 +507,58 @@ pub(crate) fn build_plugin_agent_task(
             &state.project_root,
         ));
     }
-    Ok(AgentTask {
-        checkpoint_ref: run.runtime_run_id.clone(),
-        execution: Some(execution),
-        checkpoint: None,
-        resume_action: daily_agent_core::checkpoint::ResumeAction::Continue,
-        agent_definitions: input
-            .definitions
-            .iter()
-            .map(|d| (d.spec.id.clone(), d.clone()))
-            .collect(),
-        model_bindings: {
-            let mut bindings = std::collections::BTreeMap::new();
-            for (key, selection) in &input.model_bindings {
-                let mut config = model_config.clone();
-                apply_model_selection(&mut config, selection)?;
-                let model: Arc<dyn daily_agent_core::model::Model> =
-                    Arc::new(daily_agent_providers::ProviderModel::new(
-                        state.http.clone(),
-                        config.provider_config(),
-                    ));
-                bindings.insert(key.clone(), model);
-            }
-            bindings
-        },
-        name: "plugin.agent_task".into(),
-        session_id: None,
-        turn_id: None,
-        model: model_config,
-        model_adapter: None,
-        system_prompt: input.system_prompt.clone(),
-        user_prompt: input.user_prompt.clone(),
-        final_instructions: input.final_instructions.clone(),
-        context: input
-            .context
-            .iter()
-            .map(|item| AgentContextBlock::new(item.title.clone(), item.content.clone()))
-            .collect(),
-        conversation,
-        prior_tool_observations: observations,
-        tools,
-        max_iterations: effective_max_iterations(input).0,
-        start_ply,
-        observation_budget: Some(ObservationBudget {
-            max_tokens: PLUGIN_RUN_OBSERVATION_BUDGET_TOKENS,
-            keep_recent: PLUGIN_RUN_KEEP_RECENT_OBSERVATIONS,
-        }),
-        max_output_tokens,
-        temperature,
-        inline_images: Vec::new(),
-        stream: true,
-        require_tool_before_final: input.require_tool_before_final,
-        continue_on_tool_error: input.continue_on_tool_error,
-        sub_agents: SubAgentConfig {
-            allow_create: input.sub_agents.allow_create,
-            isolate_context: false,
-            scope_item_schema: None,
-            agents: run_agents(run),
-        },
-        allow_handoff: input.allow_handoff,
-        resume_sub_agent,
-    })
+    let mut model_bindings = std::collections::BTreeMap::new();
+    for (key, selection) in &input.model_bindings {
+        let mut config = model_config.clone();
+        apply_model_selection(&mut config, selection)?;
+        let model: Arc<dyn daily_agent_core::model::Model> = Arc::new(
+            daily_agent_providers::ProviderModel::new(http.clone(), config.provider_config()),
+        );
+        model_bindings.insert(key.clone(), model);
+    }
+    let mut task = AgentTask::new(
+        "plugin.agent_task",
+        provider_model(http.clone(), model_config, None, None),
+        input.user_prompt.clone(),
+    );
+    task.execution = execution;
+    task.bindings.models = model_bindings;
+    task.agent_definitions = input
+        .definitions
+        .iter()
+        .map(|d| (d.spec.id.clone(), d.clone()))
+        .collect();
+    task.system_prompt = input.system_prompt.clone();
+    task.final_instructions = input.final_instructions.clone();
+    task.context = input
+        .context
+        .iter()
+        .map(|item| AgentContextBlock::new(item.title.clone(), item.content.clone()))
+        .collect();
+    task.conversation = conversation;
+    task.prior_tool_observations = observations;
+    task.tools = tools;
+    task.max_iterations = effective_max_iterations(input).0;
+    task.start_ply = start_ply;
+    task.observation_budget = Some(ObservationBudget {
+        max_tokens: PLUGIN_RUN_OBSERVATION_BUDGET_TOKENS,
+        keep_recent: PLUGIN_RUN_KEEP_RECENT_OBSERVATIONS,
+    });
+    task.max_output_tokens = max_output_tokens;
+    task.temperature = temperature;
+    task.inline_images = Vec::new();
+    task.stream = true;
+    task.require_tool_before_final = input.require_tool_before_final;
+    task.continue_on_tool_error = input.continue_on_tool_error;
+    task.sub_agents = SubAgentConfig {
+        allow_create: input.sub_agents.allow_create,
+        isolate_context: false,
+        scope_item_schema: None,
+        agents: run_agents(run),
+    };
+    task.allow_handoff = input.allow_handoff;
+    task.resume_sub_agent = resume_sub_agent;
+    Ok(task)
 }
 /// The plugin's agents, then those the model created (which replace a plugin agent of the same id).
 pub(super) fn run_agents(run: &PendingPluginAgentTaskRun) -> Vec<AgentToolSpec> {
@@ -891,8 +916,10 @@ pub(super) fn replace_patches(views: &[agent::AgentEventView]) -> Vec<agent::Age
 /// Runs one segment of a plugin task. `initial_views` are reported before the
 /// model runs (e.g. the tool result this segment resumes with).
 pub(crate) async fn run_plugin_agent_task_flow(
-    http: Client,
     task: AgentTask,
+    checkpoint_ref: Option<String>,
+    resume_action: daily_agent_core::checkpoint::ResumeAction,
+    default_provider: crate::model::ModelProviderKind,
     task_id: &str,
     initial_views: Vec<agent::AgentEventView>,
     mut progress: Option<PluginProgressSink>,
@@ -910,10 +937,11 @@ pub(crate) async fn run_plugin_agent_task_flow(
     let mut tool_calls = Vec::new();
     let mut defined_agents = Vec::new();
     let mut selected = std::collections::HashMap::<String, (String, Value)>::new();
-    let prepared = task.prepare(&http).await;
-    let execution = prepared.as_ref().ok().map(|task| task.execution());
+    let prepared = prepare_run(task, checkpoint_ref, resume_action).await;
+    let execution = prepared.as_ref().ok().map(|run| run.execution());
     let mut on_event = |event| {
-        let patches = apply_plugin_task_event_view(&mut event_views, task_id, &event);
+        let patches =
+            apply_plugin_task_event_view(&mut event_views, task_id, &event, default_provider);
         if let Some(sink) = progress.as_mut() {
             sink.push(patches);
         }

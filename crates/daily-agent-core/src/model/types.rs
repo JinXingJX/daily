@@ -43,7 +43,6 @@ pub struct ModelCompletionResponse {
 
 /// Why the model stopped generating.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ModelStopReason {
     /// The model finished its answer.
@@ -58,7 +57,6 @@ pub enum ModelStopReason {
 
 /// Token counts of one model request, or the sum over several.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUsage {
     /// All input tokens, including those read from the provider's prompt cache.

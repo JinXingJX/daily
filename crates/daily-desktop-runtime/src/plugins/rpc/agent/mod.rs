@@ -1,11 +1,7 @@
 use crate::agent;
 use crate::agent::compaction;
 use crate::agent::composition::AgentSpec;
-use crate::agent::sdk::{
-    agent_tool_from_dynamic, upsert_agent_tool_spec, validate_agent_tool_spec, AgentContextBlock,
-    AgentTask, AgentTaskEvent, AgentTaskRunResult, AgentToolObservation, AgentToolSpec,
-    DynamicAgentToolDefinition, ObservationBudget, SubAgentConfig, SubAgentFrame,
-};
+use crate::agent::runner::{prepare_run, provider_kind_from_identity, provider_model};
 use crate::agent::{drive_turn, AgentEvent, AgentStore, DriveTurnResult, TurnRuntimeInput};
 use crate::limits::{
     MAX_PLUGIN_CONTEXT_BLOCKS, MAX_PLUGIN_PROMPT_BYTES, MAX_PLUGIN_SYSTEM_PROMPT_BYTES,
@@ -22,6 +18,11 @@ use crate::plugins::agent_sessions::{
 use crate::plugins::rpc::model::{apply_model_selection, PluginModelSelection};
 use crate::runtime::context::EventCallback;
 use crate::util::{unique_stamp, unix_timestamp};
+use daily_agent_core::{
+    agent_tool_from_dynamic, upsert_agent_tool_spec, validate_agent_tool_spec, AgentContextBlock,
+    AgentTask, AgentTaskEvent, AgentTaskRunResult, AgentToolObservation, AgentToolSpec,
+    DynamicAgentToolDefinition, ObservationBudget, SubAgentConfig, SubAgentFrame,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

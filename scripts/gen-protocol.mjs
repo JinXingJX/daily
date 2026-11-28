@@ -1,21 +1,32 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const sdk = join(import.meta.dirname, "..", "packages", "plugin-sdk", "src", "methods.generated.ts");
+const root = join(import.meta.dirname, "..");
+const rpcSource = join(root, "crates", "daily-desktop-runtime", "src", "plugins", "rpc", "mod.rs");
+const sdkTarget = join(root, "packages", "plugin-sdk", "src", "methods.generated.ts");
 const check = process.argv.includes("--check");
-const temporary = check ? mkdtempSync(join(tmpdir(), "daily-protocol-")) : null;
-const target = temporary ? join(temporary, "methods.generated.ts") : sdk;
 
-try {
-  execFileSync("cargo", ["+1.98.1", "test", "--locked", "-q", "-p", "daily-desktop-runtime", "--features", "ts", "export_bindings_plugin_rpc_methods"], {
-    stdio: "inherit",
-    env: { ...process.env, DAILY_PLUGIN_METHODS_EXPORT: target },
-  });
-  if (check && !readFileSync(sdk).equals(readFileSync(target))) {
+const source = readFileSync(rpcSource, "utf8");
+const block = source.match(/const PLUGIN_RPC_METHODS:[\s\S]*?=\s*&\[([\s\S]*?)\];/);
+if (!block) {
+  throw new Error(`Could not locate PLUGIN_RPC_METHODS in ${rpcSource}`);
+}
+
+const methods = [...block[1].matchAll(/\("([^"]+)",\s*spec\(/g)].map((m) => m[1]);
+if (methods.length === 0) {
+  throw new Error(`Parsed 0 methods from PLUGIN_RPC_METHODS in ${rpcSource}`);
+}
+
+const generated =
+  "// Generated from daily-desktop-runtime `PLUGIN_RPC_METHODS`. Do not edit; run `npm run gen:protocol`.\n" +
+  `export const PLUGIN_RPC_METHODS = [\n${methods.map((name) => `  "${name}",`).join("\n")}\n] as const;\n\n` +
+  "export type PluginRpcMethod = (typeof PLUGIN_RPC_METHODS)[number];\n";
+
+if (check) {
+  const current = readFileSync(sdkTarget, "utf8");
+  if (current !== generated) {
     throw new Error("Plugin SDK methods are stale. Run npm run gen:protocol.");
   }
-} finally {
-  if (temporary) rmSync(temporary, { recursive: true });
+} else {
+  writeFileSync(sdkTarget, generated);
 }

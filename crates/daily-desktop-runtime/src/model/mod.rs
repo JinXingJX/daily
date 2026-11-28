@@ -1,52 +1,18 @@
 pub use daily_agent_providers::codex;
 pub mod types;
 
-use async_trait::async_trait;
 use reqwest::Client;
 
-pub use daily_agent_core::model::{ModelError, ModelErrorKind};
+pub use daily_agent_core::model::ModelError;
+#[cfg(test)]
+pub use daily_agent_core::model::{ModelErrorKind, ModelToolCall};
 pub use types::{
     default_codex_models, normalize_codex_model, normalize_provider_model, ModelAuthConfig,
     ModelCompletionRequest, ModelCompletionResponse, ModelConfig, ModelConfigView,
     ModelInlineImage, ModelMessage, ModelMessageRole, ModelProviderKind, ModelStopReason,
-    ModelStreamChunk, ModelToolCall, ModelToolChoice, ModelToolDefinition, ModelToolResultRef,
-    ModelUsage, DEFAULT_CODEX_AUTH_CONFIG_ID, DEFAULT_CODEX_MODEL, DEFAULT_CODEX_URL,
+    ModelStreamChunk, ModelToolChoice, ModelUsage, DEFAULT_CODEX_AUTH_CONFIG_ID,
+    DEFAULT_CODEX_MODEL, DEFAULT_CODEX_URL,
 };
-
-/// Receives streamed text; returning an error stops the request.
-pub type StreamCallback<'a> = dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send + 'a;
-
-/// One model provider. Implement this to plug in a provider Daily does not ship.
-#[async_trait]
-pub trait ModelAdapter: Send + Sync {
-    fn kind(&self) -> ModelProviderKind;
-
-    fn supports_images(&self) -> bool {
-        false
-    }
-
-    fn supports_streaming(&self) -> bool {
-        false
-    }
-
-    /// True when `complete` already retries transient failures, so callers must not.
-    fn retries_internally(&self) -> bool {
-        false
-    }
-
-    /// Runs one request. With `on_chunk`, text is delivered as it is generated.
-    async fn complete(
-        &self,
-        http: &Client,
-        config: &ModelConfig,
-        request: &ModelCompletionRequest,
-        on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
-    ) -> Result<ModelCompletionResponse, ModelError>;
-}
-
-pub fn adapter_for(kind: ModelProviderKind) -> Box<dyn ModelAdapter> {
-    Box::new(DesktopAdapter(daily_agent_providers::adapter_for(kind)))
-}
 
 /// Runs `request` on the configured provider, retrying transient failures.
 pub async fn complete_model(
@@ -56,60 +22,6 @@ pub async fn complete_model(
     on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
 ) -> Result<ModelCompletionResponse, ModelError> {
     daily_agent_providers::complete_model(http, &config.provider_config(), request, on_chunk).await
-}
-
-/// Runs `request` on `adapter`, delegating retry and backoff policy to `daily-agent-providers`.
-pub async fn complete_with_retry(
-    adapter: &dyn ModelAdapter,
-    http: &Client,
-    config: &ModelConfig,
-    request: &ModelCompletionRequest,
-    on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
-) -> Result<ModelCompletionResponse, ModelError> {
-    struct BorrowedDesktopAdapter<'a> {
-        adapter: &'a dyn ModelAdapter,
-        desktop_config: &'a ModelConfig,
-    }
-
-    #[async_trait]
-    impl daily_agent_providers::ModelAdapter for BorrowedDesktopAdapter<'_> {
-        fn kind(&self) -> ModelProviderKind {
-            self.adapter.kind()
-        }
-        fn supports_images(&self) -> bool {
-            self.adapter.supports_images()
-        }
-        fn supports_streaming(&self) -> bool {
-            self.adapter.supports_streaming()
-        }
-        fn retries_internally(&self) -> bool {
-            self.adapter.retries_internally()
-        }
-        async fn complete(
-            &self,
-            http: &Client,
-            _config: &daily_agent_providers::ModelConfig,
-            request: &ModelCompletionRequest,
-            on_chunk: Option<&mut (dyn FnMut(ModelStreamChunk) -> Result<(), String> + Send)>,
-        ) -> Result<ModelCompletionResponse, ModelError> {
-            self.adapter
-                .complete(http, self.desktop_config, request, on_chunk)
-                .await
-        }
-    }
-
-    let bridge = BorrowedDesktopAdapter {
-        adapter,
-        desktop_config: config,
-    };
-    daily_agent_providers::complete_with_retry(
-        &bridge,
-        http,
-        &config.provider_config(),
-        request,
-        on_chunk,
-    )
-    .await
 }
 
 #[cfg(test)]
@@ -270,36 +182,5 @@ mod tests {
             .unwrap();
         assert_eq!(error.kind, ModelErrorKind::Auth);
         assert_eq!(requests.lock().unwrap().len(), 3);
-    }
-}
-
-struct DesktopAdapter(Box<dyn daily_agent_providers::ModelAdapter>);
-#[async_trait]
-impl ModelAdapter for DesktopAdapter {
-    fn kind(&self) -> ModelProviderKind {
-        self.0.kind()
-    }
-    fn supports_images(&self) -> bool {
-        self.0.supports_images()
-    }
-    fn supports_streaming(&self) -> bool {
-        self.0.supports_streaming()
-    }
-    fn retries_internally(&self) -> bool {
-        self.0.retries_internally()
-    }
-    async fn complete(
-        &self,
-        http: &Client,
-        config: &ModelConfig,
-        request: &ModelCompletionRequest,
-        on_chunk: Option<
-            &mut (dyn FnMut(daily_agent_core::model::ModelStreamChunk) -> Result<(), String>
-                      + Send),
-        >,
-    ) -> Result<ModelCompletionResponse, ModelError> {
-        self.0
-            .complete(http, &config.provider_config(), request, on_chunk)
-            .await
     }
 }
