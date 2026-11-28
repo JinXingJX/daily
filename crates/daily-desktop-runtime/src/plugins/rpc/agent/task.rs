@@ -221,24 +221,14 @@ pub(super) async fn resume_task_run(
         Some(value) if !value.trim().is_empty() => value.to_string(),
         _ => plugin_resume_observation(input.ok, &input.result)?,
     };
-    let observation = AgentToolObservation::resumed(
-        tool.tool_id.clone(),
-        tool.tool_name.clone(),
-        tool.rationale.clone(),
-        tool.input.clone(),
-        tool.pending_message.clone(),
+    let observation = tool.to_resumed_observation(
+        input.ok,
         observation_text,
         json!({
             "ok": input.ok,
             "result": input.result,
         }),
-    )
-    .with_call(tool.call.clone());
-    let observation = if input.ok {
-        observation
-    } else {
-        observation.failed()
-    };
+    );
     let task_id = pending.task_id();
     // A sub-agent's tool result goes back to that sub-agent; the session records only the parent's calls.
     let runtime_resume =

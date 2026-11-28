@@ -231,36 +231,53 @@ pub(crate) fn resolve_harness_binding(
     )
 }
 
+struct AgentAppDraft {
+    name: String,
+    system_prompt: String,
+    harness_kind: Option<HarnessKind>,
+    harness_id: Option<String>,
+    auth_config_id: Option<String>,
+    model: String,
+    thought_level: Option<String>,
+    permission_mode: Option<HarnessPermissionMode>,
+    temperature: f32,
+    mounted_plugin_ids: Vec<String>,
+    context_roots: Vec<String>,
+    on_start_hook: AgentHookConfig,
+    on_finish_hook: AgentHookConfig,
+}
+
 impl AppState {
-    pub fn create_agent_app(
-        &mut self,
-        input: CreateAgentAppInput,
+    fn resolve_agent_app(
+        &self,
+        agent_id: u64,
+        existing: Option<&AgentAppConfig>,
+        draft: AgentAppDraft,
     ) -> Result<AgentAppConfig, String> {
-        if self.agent_apps.len() >= MAX_AGENT_APPS {
-            return Err(format!(
-                "A workspace can contain at most {MAX_AGENT_APPS} agents."
-            ));
-        }
         validate_agent_input(
-            &input.name,
-            &input.system_prompt,
-            &input.model,
-            &input.mounted_plugin_ids,
-            &input.context_roots,
-            &input.on_start_hook,
-            &input.on_finish_hook,
+            &draft.name,
+            &draft.system_prompt,
+            &draft.model,
+            &draft.mounted_plugin_ids,
+            &draft.context_roots,
+            &draft.on_start_hook,
+            &draft.on_finish_hook,
         )?;
-        let agent_id = self.next_agent_app_id;
         let (harness_kind, harness_id, harness_cfg) = resolve_harness_binding(
-            input.harness_id.as_deref(),
-            input.harness_kind,
+            draft
+                .harness_id
+                .as_deref()
+                .or_else(|| existing.map(|agent| agent.harness_id.as_str())),
+            draft
+                .harness_kind
+                .or_else(|| existing.map(|agent| agent.harness_kind)),
             &self.settings.effective.harnesses,
         );
         let auth_config_id =
-            normalize_auth_config_id(input.auth_config_id.as_deref(), &self.model_config);
+            normalize_auth_config_id(draft.auth_config_id.as_deref(), &self.model_config);
         let auth_config = auth_config_for_id(&self.model_config, &auth_config_id);
         let model = if harness_kind.is_acp() {
-            let trimmed = input.model.trim();
+            let trimmed = draft.model.trim();
             if trimmed.is_empty() {
                 harness_cfg
                     .as_ref()
@@ -272,23 +289,29 @@ impl AppState {
         } else {
             normalize_provider_model(
                 auth_config.provider_kind,
-                &normalize_name(&input.model, auth_config.default_model.as_str()),
+                &normalize_name(&draft.model, auth_config.default_model.as_str()),
             )
         };
-        let thought_level = input
-            .thought_level
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
-        let permission_mode = input.permission_mode.unwrap_or_else(|| {
-            harness_cfg
-                .as_ref()
-                .map(|h| h.permission_mode)
-                .unwrap_or(HarnessPermissionMode::Supervised)
-        });
-        let agent = AgentAppConfig {
+        let thought_level = match draft.thought_level {
+            Some(value) => {
+                let trimmed = value.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            None => existing.and_then(|agent| agent.thought_level.clone()),
+        };
+        let permission_mode = draft
+            .permission_mode
+            .or_else(|| existing.map(|agent| agent.permission_mode))
+            .unwrap_or_else(|| {
+                harness_cfg
+                    .as_ref()
+                    .map(|h| h.permission_mode)
+                    .unwrap_or(HarnessPermissionMode::Supervised)
+            });
+        Ok(AgentAppConfig {
             id: agent_id,
-            name: normalize_name(&input.name, "Agent"),
-            system_prompt: input.system_prompt.trim().to_string(),
+            name: normalize_name(&draft.name, "Agent"),
+            system_prompt: draft.system_prompt.trim().to_string(),
             harness_kind,
             harness_id,
             provider_kind: auth_config.provider_kind,
@@ -296,14 +319,45 @@ impl AppState {
             model,
             thought_level,
             permission_mode,
-            temperature: input.temperature.clamp(0.0, 2.0),
+            temperature: draft.temperature.clamp(0.0, 2.0),
             mounted_plugin_ids: self
                 .plugins
-                .canonicalize_agent_mounts(input.mounted_plugin_ids),
-            context_roots: normalize_context_roots(input.context_roots),
-            on_start_hook: normalize_hook_config(input.on_start_hook, agent_id),
-            on_finish_hook: normalize_hook_config(input.on_finish_hook, agent_id),
-        };
+                .canonicalize_agent_mounts(draft.mounted_plugin_ids),
+            context_roots: normalize_context_roots(draft.context_roots),
+            on_start_hook: normalize_hook_config(draft.on_start_hook, agent_id),
+            on_finish_hook: normalize_hook_config(draft.on_finish_hook, agent_id),
+        })
+    }
+
+    pub fn create_agent_app(
+        &mut self,
+        input: CreateAgentAppInput,
+    ) -> Result<AgentAppConfig, String> {
+        if self.agent_apps.len() >= MAX_AGENT_APPS {
+            return Err(format!(
+                "A workspace can contain at most {MAX_AGENT_APPS} agents."
+            ));
+        }
+        let agent_id = self.next_agent_app_id;
+        let agent = self.resolve_agent_app(
+            agent_id,
+            None,
+            AgentAppDraft {
+                name: input.name,
+                system_prompt: input.system_prompt,
+                harness_kind: input.harness_kind,
+                harness_id: input.harness_id,
+                auth_config_id: input.auth_config_id,
+                model: input.model,
+                thought_level: input.thought_level,
+                permission_mode: input.permission_mode,
+                temperature: input.temperature,
+                mounted_plugin_ids: input.mounted_plugin_ids,
+                context_roots: input.context_roots,
+                on_start_hook: input.on_start_hook,
+                on_finish_hook: input.on_finish_hook,
+            },
+        )?;
         let mut next_agent_apps = self.agent_apps.clone();
         next_agent_apps.push(agent.clone());
         validate_hook_graph(&next_agent_apps)?;
@@ -314,15 +368,6 @@ impl AppState {
     }
 
     pub fn update_agent_app(&mut self, input: UpdateAgentAppInput) -> Result<(), String> {
-        validate_agent_input(
-            &input.name,
-            &input.system_prompt,
-            &input.model,
-            &input.mounted_plugin_ids,
-            &input.context_roots,
-            &input.on_start_hook,
-            &input.on_finish_hook,
-        )?;
         let Some(agent_index) = self
             .agent_apps
             .iter()
@@ -330,54 +375,27 @@ impl AppState {
         else {
             return Err("Agent app was not found.".into());
         };
+        let updated = self.resolve_agent_app(
+            input.id,
+            Some(&self.agent_apps[agent_index]),
+            AgentAppDraft {
+                name: input.name,
+                system_prompt: input.system_prompt,
+                harness_kind: input.harness_kind,
+                harness_id: input.harness_id,
+                auth_config_id: input.auth_config_id,
+                model: input.model,
+                thought_level: input.thought_level,
+                permission_mode: input.permission_mode,
+                temperature: input.temperature,
+                mounted_plugin_ids: input.mounted_plugin_ids,
+                context_roots: input.context_roots,
+                on_start_hook: input.on_start_hook,
+                on_finish_hook: input.on_finish_hook,
+            },
+        )?;
         let mut next_agent_apps = self.agent_apps.clone();
-        let agent = &mut next_agent_apps[agent_index];
-        let (harness_kind, harness_id, harness_cfg) = resolve_harness_binding(
-            input.harness_id.as_deref().or(Some(&agent.harness_id)),
-            input.harness_kind.or(Some(agent.harness_kind)),
-            &self.settings.effective.harnesses,
-        );
-        let auth_config_id =
-            normalize_auth_config_id(input.auth_config_id.as_deref(), &self.model_config);
-        let auth_config = auth_config_for_id(&self.model_config, &auth_config_id);
-        agent.name = normalize_name(&input.name, "Agent");
-        agent.system_prompt = input.system_prompt.trim().to_string();
-        agent.harness_kind = harness_kind;
-        agent.harness_id = harness_id;
-        agent.provider_kind = auth_config.provider_kind;
-        agent.auth_config_id = auth_config_id;
-        agent.model = if harness_kind.is_acp() {
-            let trimmed = input.model.trim();
-            if trimmed.is_empty() {
-                harness_cfg
-                    .as_ref()
-                    .map(|h| h.default_model.clone())
-                    .unwrap_or_default()
-            } else {
-                trimmed.to_string()
-            }
-        } else {
-            normalize_provider_model(
-                auth_config.provider_kind,
-                &normalize_name(&input.model, auth_config.default_model.as_str()),
-            )
-        };
-        if input.thought_level.is_some() {
-            agent.thought_level = input
-                .thought_level
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty());
-        }
-        if let Some(mode) = input.permission_mode {
-            agent.permission_mode = mode;
-        }
-        agent.temperature = input.temperature.clamp(0.0, 2.0);
-        agent.mounted_plugin_ids = self
-            .plugins
-            .canonicalize_agent_mounts(input.mounted_plugin_ids);
-        agent.context_roots = normalize_context_roots(input.context_roots);
-        agent.on_start_hook = normalize_hook_config(input.on_start_hook, input.id);
-        agent.on_finish_hook = normalize_hook_config(input.on_finish_hook, input.id);
+        next_agent_apps[agent_index] = updated;
         validate_hook_graph(&next_agent_apps)?;
         self.agent_apps = next_agent_apps;
         Ok(())

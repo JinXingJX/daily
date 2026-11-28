@@ -37,6 +37,7 @@ pub(crate) mod agent;
 pub(crate) mod agent_session;
 pub(crate) mod files;
 pub(crate) mod image;
+pub(crate) mod image_io;
 pub(crate) mod media;
 pub(crate) mod model;
 pub(crate) mod network;
@@ -318,17 +319,10 @@ pub(crate) async fn dispatch_plugin_host_rpc(
         let method = method.to_owned();
         let store = store.clone();
         return tokio::task::spawn_blocking(move || {
-            let _guard =
-                if matches!(
-                    method.as_str(),
-                    "media.registerPluginFile" | "media.registerWorkspaceFile" | "media.remove"
-                ) {
-                    Some(store.plugin_storage_lock.lock().map_err(|_| {
-                        CoreError::Unavailable("Plugin storage is unavailable.".into())
-                    })?)
-                } else {
-                    None
-                };
+            let _guard = store
+                .plugin_storage_lock
+                .lock()
+                .map_err(|_| CoreError::Unavailable("Plugin storage is unavailable.".into()))?;
             media::dispatch(&root, &plugin_id, &method, payload).map_err(CoreError::from)
         })
         .await

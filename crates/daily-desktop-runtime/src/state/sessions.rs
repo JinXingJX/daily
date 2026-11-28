@@ -1,31 +1,11 @@
 use crate::agent::types::{
-    AgentEventView, AgentEventViewMergeStrategy, AgentEventViewPatch, AgentTurn, ChatSessionState,
-    DecisionStep, DialogueMessage, MemoryEntry, MemoryKind, MessageRole, PendingAsyncToolState,
-    TurnImageInput, TurnStatus,
+    AgentEventView, AgentEventViewPatch, AgentTurn, ChatSessionState, DecisionStep,
+    DialogueMessage, MemoryEntry, MemoryKind, MessageRole, PendingAsyncToolState, TurnImageInput,
+    TurnStatus,
 };
 use crate::state::{AppState, DEFAULT_SESSION_TITLE};
 use crate::util::unix_timestamp;
 use std::sync::Arc;
-
-pub(crate) fn update_event_view_fields(
-    existing: &mut AgentEventView,
-    next: AgentEventView,
-    preserve_existing_content: bool,
-) {
-    existing.parser_id = next.parser_id;
-    existing.kind = next.kind;
-    existing.status = next.status;
-    existing.role = next.role;
-    existing.title = next.title;
-    if !preserve_existing_content || (existing.content.is_empty() && !next.content.is_empty()) {
-        existing.content = next.content;
-    }
-    existing.ply = next.ply;
-    existing.tool_id = next.tool_id;
-    existing.tool_name = next.tool_name;
-    existing.metadata = next.metadata;
-    existing.updated_at = next.updated_at;
-}
 
 pub(crate) fn summarize_title(prompt: &str) -> String {
     let trimmed = prompt.trim();
@@ -78,36 +58,10 @@ impl AppState {
         &mut self,
         session_id: u64,
         turn_id: u64,
-        mut patch: AgentEventViewPatch,
+        patch: AgentEventViewPatch,
     ) {
-        patch.view.updated_at = unix_timestamp();
-        let Some(turn) = self.turn_mut(session_id, turn_id) else {
-            return;
-        };
-        let Some(existing) = turn
-            .event_views
-            .iter_mut()
-            .find(|view| view.id == patch.view.id)
-        else {
-            turn.event_views.push(patch.view);
-            return;
-        };
-
-        let created_at = existing.created_at;
-        match patch.merge {
-            AgentEventViewMergeStrategy::Replace => {
-                patch.view.created_at = created_at;
-                *existing = patch.view;
-            }
-            AgentEventViewMergeStrategy::AppendContent => {
-                if !patch.view.content.is_empty() {
-                    existing.content.push_str(&patch.view.content);
-                }
-                update_event_view_fields(existing, patch.view, true);
-            }
-            AgentEventViewMergeStrategy::Update => {
-                update_event_view_fields(existing, patch.view, true);
-            }
+        if let Some(turn) = self.turn_mut(session_id, turn_id) {
+            AgentEventView::apply_patch(&mut turn.event_views, patch);
         }
     }
 

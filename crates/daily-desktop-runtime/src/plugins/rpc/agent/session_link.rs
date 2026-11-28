@@ -301,10 +301,13 @@ pub(super) fn merge_event_views(
     views: &[agent::AgentEventView],
 ) {
     for view in views {
-        match target.iter_mut().find(|item| item.id == view.id) {
-            Some(existing) => *existing = view.clone(),
-            None => target.push(view.clone()),
-        }
+        agent::AgentEventView::apply_patch(
+            target,
+            agent::AgentEventViewPatch::new(
+                view.clone(),
+                agent::AgentEventViewMergeStrategy::Replace,
+            ),
+        );
     }
 }
 

@@ -1,12 +1,41 @@
 use crate::fs_utils::read_limited_utf8;
 use crate::limits::MAX_CA_BUNDLE_BYTES;
 use crate::net::ssrf::is_blocked_resolved_ip;
+use futures_util::StreamExt;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use reqwest::{Certificate, Client, ClientBuilder};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Streams a response body into memory, enforcing `max_bytes` on both the declared
+/// `Content-Length` header and the actual bytes received.
+pub(crate) async fn read_limited_response_bytes(
+    response: reqwest::Response,
+    max_bytes: usize,
+    on_chunk_error: impl FnOnce(reqwest::Error) -> String,
+    on_too_large: impl FnOnce() -> String,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(on_too_large());
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    let mut on_chunk_error = Some(on_chunk_error);
+    let mut on_too_large = Some(on_too_large);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| (on_chunk_error.take().unwrap())(error))?;
+        if body.len() + chunk.len() > max_bytes {
+            return Err((on_too_large.take().unwrap())());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
 
 pub(crate) const CODEX_CA_CERTIFICATE_ENV: &str = "CODEX_CA_CERTIFICATE";
 pub(crate) const SSL_CERT_FILE_ENV: &str = "SSL_CERT_FILE";

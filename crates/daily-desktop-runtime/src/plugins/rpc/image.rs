@@ -2,35 +2,55 @@
 //! prompt and paths inside their own file sandbox, and receive the paths of the saved images.
 //! Paid requests are never retried automatically.
 
+use super::image_io::load_image_data_url;
 use crate::agent::AgentStore;
 use crate::fs_utils::atomic_write;
 use crate::fs_utils::sandbox::resolve_plugin_file_path;
-use crate::limits::{
-    MAX_IMAGE_INPUT_BYTES, MAX_IMAGE_REFERENCES, MAX_IMAGE_RESPONSE_BYTES, MAX_PLUGIN_PROMPT_BYTES,
-};
+use crate::limits::{MAX_IMAGE_REFERENCES, MAX_IMAGE_RESPONSE_BYTES, MAX_PLUGIN_PROMPT_BYTES};
 use crate::model::types::DEFAULT_OPENAI_URL;
-use crate::model::{ModelConfig, ModelInlineImage, ModelProviderKind};
+use crate::model::{ModelConfig, ModelProviderKind};
 use crate::net::describe_error_chain;
-use crate::net::http::build_image_http_client;
+use crate::net::http::{build_image_http_client, read_limited_response_bytes};
 use crate::util::unique_stamp;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const MODELS: [&str; 2] = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"];
 const FORMATS: [&str; 5] = ["png", "jpeg", "webp", "svg", "gif"];
 const MAX_PROMPT_CHARS: usize = 32_000;
-const MAX_DATA_URL_BYTES: usize = 20 * 1024 * 1024;
 const MAX_CREDENTIAL_FILE_BYTES: u64 = 64 * 1024;
+const MAX_CACHED_IMAGE_CLIENTS: usize = 4;
 const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
 const MAX_TIMEOUT_SECONDS: u64 = 1_800;
 const SETTINGS_DIR_NAME: &str = "gpt-image-2-6";
+
+static IMAGE_HTTP_CLIENTS: OnceLock<Mutex<HashMap<Option<String>, Client>>> = OnceLock::new();
+
+fn cached_image_http_client(proxy: Option<&str>) -> Result<Client, String> {
+    let key = proxy.map(str::to_owned);
+    let cache = IMAGE_HTTP_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(client) = guard.get(&key) {
+            return Ok(client.clone());
+        }
+    }
+    let client = build_image_http_client(proxy)?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_IMAGE_CLIENTS && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -107,7 +127,7 @@ pub(crate) async fn plugin_image_generate(
         .map(selected_proxy)
         .transpose()?
         .flatten();
-    let http = build_image_http_client(proxy.as_deref())?;
+    let http = cached_image_http_client(proxy.as_deref())?;
     generate_images(
         &http,
         DEFAULT_OPENAI_URL,
@@ -175,7 +195,21 @@ async fn generate_images(
         .get("x-request-id")
         .and_then(|value| value.to_str().ok())
         .map(ToOwned::to_owned);
-    let body = read_limited_body(response, key).await?;
+    let body = read_limited_response_bytes(
+        response,
+        MAX_IMAGE_RESPONSE_BYTES,
+        |error| {
+            safe_message(
+                &format!(
+                    "Image response was interrupted: {}. The server may have processed it; no automatic retry was made.",
+                    describe_error_chain(&error)
+                ),
+                key,
+            )
+        },
+        || format!("Image API response exceeds the {MAX_IMAGE_RESPONSE_BYTES} byte limit."),
+    )
+    .await?;
     if !status.is_success() {
         return Err(api_error(status.as_u16(), &body, key));
     }
@@ -232,29 +266,6 @@ async fn generate_images(
         "size": result.get("size").or_else(|| prepared.body.get("size")),
         "usage": result.get("usage").cloned().unwrap_or(Value::Null),
     }))
-}
-
-async fn read_limited_body(response: reqwest::Response, key: &str) -> Result<Vec<u8>, String> {
-    let mut body = Vec::new();
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| {
-            safe_message(
-                &format!(
-                    "Image response was interrupted: {}. The server may have processed it; no automatic retry was made.",
-                    describe_error_chain(&error)
-                ),
-                key,
-            )
-        })?;
-        if body.len() + chunk.len() > MAX_IMAGE_RESPONSE_BYTES {
-            return Err(format!(
-                "Image API response exceeds the {MAX_IMAGE_RESPONSE_BYTES} byte limit."
-            ));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
 }
 
 fn prepare_request(
@@ -367,11 +378,11 @@ fn prepare_request(
         let references = input
             .references
             .iter()
-            .map(|path| load_input_image(project_root, plugin_id, path, false))
+            .map(|path| load_image_data_url(project_root, plugin_id, path, false))
             .collect::<Result<Vec<_>, _>>()?;
         for (field, path) in [("mask", &input.mask), ("markup", &input.markup)] {
             if let Some(path) = path {
-                let overlay = load_input_image(project_root, plugin_id, path, true)?;
+                let overlay = load_image_data_url(project_root, plugin_id, path, true)?;
                 if references[0].dimensions.is_some()
                     && overlay.dimensions.is_some()
                     && references[0].dimensions != overlay.dimensions
@@ -400,102 +411,6 @@ fn prepare_request(
         format: format.to_string(),
         count: count as usize,
     })
-}
-
-struct InputImage {
-    data_url: String,
-    dimensions: Option<(u32, u32)>,
-}
-
-fn load_input_image(
-    project_root: &Path,
-    plugin_id: &str,
-    relative: &str,
-    png_only: bool,
-) -> Result<InputImage, String> {
-    let path = resolve_plugin_file_path(project_root, plugin_id, relative)?;
-    let mime = input_mime(&path).ok_or_else(|| {
-        "Reference images must be PNG, JPEG or WebP files; SVG and GIF cannot be edited."
-            .to_string()
-    })?;
-    if png_only && mime != "image/png" {
-        return Err("Masks and markup must be transparent PNG files.".into());
-    }
-    let metadata = fs::metadata(&path)
-        .map_err(|error| format!("Failed to read reference image {relative}: {error}"))?;
-    if !metadata.is_file() || metadata.len() > MAX_IMAGE_INPUT_BYTES {
-        return Err(format!(
-            "Reference image {relative} is not a file or exceeds {MAX_IMAGE_INPUT_BYTES} bytes."
-        ));
-    }
-    let bytes = fs::read(&path)
-        .map_err(|error| format!("Failed to read reference image {relative}: {error}"))?;
-    let dimensions = if mime == "image/png" {
-        Some(png_dimensions(&bytes)?)
-    } else {
-        None
-    };
-    if png_only && !png_has_alpha(&bytes) {
-        return Err("The PNG mask or markup has no alpha channel or transparency palette.".into());
-    }
-    let data_url = format!("data:{mime};base64,{}", BASE64.encode(&bytes));
-    if data_url.len() > MAX_DATA_URL_BYTES {
-        return Err(format!(
-            "Reference image {relative} exceeds the API data URL limit."
-        ));
-    }
-    Ok(InputImage {
-        data_url,
-        dimensions,
-    })
-}
-
-/// A plugin-private image in the form model requests carry it.
-pub(crate) fn load_model_image(
-    project_root: &Path,
-    plugin_id: &str,
-    relative: &str,
-) -> Result<ModelInlineImage, String> {
-    let image = load_input_image(project_root, plugin_id, relative, false)?;
-    let (head, data) = image
-        .data_url
-        .split_once(";base64,")
-        .ok_or_else(|| "Reference image could not be encoded.".to_string())?;
-    Ok(ModelInlineImage {
-        name: None,
-        mime_type: head.trim_start_matches("data:").to_string(),
-        data_base64: data.to_string(),
-    })
-}
-
-fn input_mime(path: &Path) -> Option<&'static str> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
-        _ => None,
-    }
-}
-
-fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
-    const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-    if bytes.len() < 33 || bytes[..8] != SIGNATURE {
-        return Err("Input is not a valid PNG file.".into());
-    }
-    let word = |offset: usize| {
-        u32::from_be_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ])
-    };
-    Ok((word(16), word(20)))
-}
-
-fn png_has_alpha(bytes: &[u8]) -> bool {
-    bytes.len() > 25
-        && (matches!(bytes[25], 4 | 6) || bytes.windows(4).any(|window| window == b"tRNS"))
 }
 
 fn choice<'a>(name: &str, value: &'a str, allowed: &[&str]) -> Result<&'a str, String> {

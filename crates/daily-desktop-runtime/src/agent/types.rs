@@ -411,6 +411,32 @@ pub struct PendingAsyncToolState {
     pub call: Option<crate::agent::sdk::AgentToolCallRecord>,
 }
 
+impl PendingAsyncToolState {
+    /// Builds the resumed `AgentToolObservation` for this pending async tool call.
+    pub(crate) fn to_resumed_observation(
+        &self,
+        ok: bool,
+        observation_text: String,
+        metadata: serde_json::Value,
+    ) -> crate::agent::sdk::AgentToolObservation {
+        let observation = crate::agent::sdk::AgentToolObservation::resumed(
+            self.tool_id.clone(),
+            self.tool_name.clone(),
+            self.rationale.clone(),
+            self.input.clone(),
+            self.pending_message.clone(),
+            observation_text,
+            metadata,
+        )
+        .with_call(self.call.clone());
+        if ok {
+            observation
+        } else {
+            observation.failed()
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
@@ -575,6 +601,74 @@ impl AgentEventView {
     pub fn with_metadata(mut self, metadata: serde_json::Value) -> Self {
         self.metadata = metadata;
         self
+    }
+
+    pub(crate) fn merge_metadata(
+        existing: &serde_json::Value,
+        next: serde_json::Value,
+    ) -> serde_json::Value {
+        match (existing, next) {
+            (serde_json::Value::Object(base), serde_json::Value::Object(update)) => {
+                let mut merged = base.clone();
+                merged.extend(update);
+                serde_json::Value::Object(merged)
+            }
+            (_, next) => next,
+        }
+    }
+
+    /// Canonical patch merger for a list of `AgentEventView`s. Returns `(index, existed)`.
+    ///
+    /// - `Replace`: preserves `created_at` and replaces the view wholesale.
+    /// - `AppendContent`: appends non-empty content, updates metadata (merging objects when
+    ///   non-null) and header fields.
+    /// - `Update`: updates header fields, merges non-null metadata, and fills `content` only
+    ///   when the existing view had empty content.
+    pub(crate) fn apply_patch(
+        views: &mut Vec<AgentEventView>,
+        mut patch: AgentEventViewPatch,
+    ) -> (usize, bool) {
+        patch.view.updated_at = unix_timestamp();
+        let Some(index) = views.iter().position(|view| view.id == patch.view.id) else {
+            views.push(patch.view);
+            return (views.len() - 1, false);
+        };
+        let existing = &mut views[index];
+        let created_at = existing.created_at;
+        match patch.merge {
+            AgentEventViewMergeStrategy::Replace => {
+                patch.view.created_at = created_at;
+                *existing = patch.view;
+            }
+            AgentEventViewMergeStrategy::AppendContent => {
+                if !patch.view.content.is_empty() {
+                    existing.content.push_str(&patch.view.content);
+                }
+                existing.update_header_fields(patch.view, true);
+            }
+            AgentEventViewMergeStrategy::Update => {
+                existing.update_header_fields(patch.view, true);
+            }
+        }
+        (index, true)
+    }
+
+    fn update_header_fields(&mut self, next: AgentEventView, preserve_nonempty_content: bool) {
+        self.parser_id = next.parser_id;
+        self.kind = next.kind;
+        self.status = next.status;
+        self.role = next.role;
+        self.title = next.title;
+        if !preserve_nonempty_content || (self.content.is_empty() && !next.content.is_empty()) {
+            self.content = next.content;
+        }
+        self.ply = next.ply;
+        self.tool_id = next.tool_id;
+        self.tool_name = next.tool_name;
+        if !next.metadata.is_null() {
+            self.metadata = Self::merge_metadata(&self.metadata, next.metadata);
+        }
+        self.updated_at = next.updated_at;
     }
 }
 
@@ -838,10 +932,7 @@ impl TurnImageInput {
             );
         }
 
-        if !matches!(
-            mime_type.as_str(),
-            "image/gif" | "image/jpeg" | "image/png" | "image/webp"
-        ) {
+        if !crate::fs_utils::is_supported_inline_image_mime(&mime_type) {
             return Err("Only image mime types are supported for multimodal turns.".into());
         }
         if data_base64.is_empty() {

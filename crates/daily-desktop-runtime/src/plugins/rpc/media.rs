@@ -55,23 +55,22 @@ fn save(root: &Path, plugin: &str, refs: &[Reference]) -> Result<(), String> {
 }
 
 pub(crate) fn mime(path: &Path) -> Option<&'static str> {
-    Some(
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "mp4" | "m4v" => "video/mp4",
-            "mov" => "video/quicktime",
-            "webm" => "video/webm",
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "webp" => "image/webp",
-            "wav" => "audio/wav",
-            "mp3" => "audio/mpeg",
-            "m4a" => "audio/mp4",
-            "ogg" => "audio/ogg",
-            "md" | "txt" | "srt" | "vtt" | "csv" => "text/plain",
-            "json" => "application/json",
-            _ => return None,
-        },
-    )
+    let ext = path.extension()?.to_str()?;
+    if let Some(image_mime) = crate::fs_utils::image_mime_for_extension(ext) {
+        return Some(image_mime);
+    }
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "md" | "txt" | "srt" | "vtt" | "csv" => "text/plain",
+        "json" => "application/json",
+        _ => return None,
+    })
 }
 
 fn source(root: &Path, plugin: &str, item: &Reference) -> Result<PathBuf, String> {

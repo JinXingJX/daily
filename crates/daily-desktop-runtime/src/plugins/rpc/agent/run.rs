@@ -157,25 +157,15 @@ pub(crate) async fn plugin_agent_resume(
             .ok_or_else(|| "Pending agent run references an unavailable agent app.".to_string())?;
         let spec = AgentSpec::for_embedded(Some(&agent_app));
         let manifests = app_state.plugins.prompt_manifests(&spec.plugin_ids);
-        let observation = AgentToolObservation::resumed(
-            pending.pending_tool.tool_id.clone(),
-            pending.pending_tool.tool_name.clone(),
-            pending.pending_tool.rationale.clone(),
-            pending.pending_tool.input.clone(),
-            pending.pending_tool.pending_message.clone(),
+        let observation = pending.pending_tool.to_resumed_observation(
+            ok,
             plugin_resume_observation(ok, &result)?,
             json!({
                 "ok": ok,
                 "result": result,
                 "metadata": payload.get("metadata").cloned().unwrap_or(Value::Null),
             }),
-        )
-        .with_call(pending.pending_tool.call.clone());
-        let observation = if ok {
-            observation
-        } else {
-            observation.failed()
-        };
+        );
         let mut observations = pending.observations.clone();
         observations.push(observation);
         let runtime_input = TurnRuntimeInput {
@@ -249,22 +239,7 @@ pub(crate) struct PendingPluginAgentRun {
     pub(crate) created_at: u64,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PendingPluginAgentTool {
-    pub(crate) ply: usize,
-    pub(crate) tool_id: String,
-    pub(crate) tool_name: String,
-    pub(crate) rationale: String,
-    pub(crate) input: Value,
-    pub(crate) pending_message: String,
-    pub(crate) metadata: Value,
-    #[serde(default)]
-    pub(crate) observations: Vec<AgentToolObservation>,
-    /// The model's call the tool answers, so its result replays as a native tool result.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) call: Option<AgentToolCallRecord>,
-}
+pub(crate) type PendingPluginAgentTool = crate::agent::types::PendingAsyncToolState;
 
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum PluginAgentFlowResult {

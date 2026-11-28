@@ -4,8 +4,8 @@ use crate::limits::{
     NETWORK_FETCH_RESPONSE_LIMIT_BYTES,
 };
 use crate::net::describe_error_chain;
+use crate::net::http::read_limited_response_bytes;
 use crate::net::ssrf::validate_plugin_network_url;
-use futures_util::StreamExt;
 use reqwest::header::{
     HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONNECTION, CONTENT_LENGTH, COOKIE, HOST,
     LOCATION, PROXY_AUTHORIZATION, TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
@@ -121,15 +121,6 @@ pub(crate) async fn plugin_network_fetch(
         current_url = next_url;
         redirect_count += 1;
     };
-    if response
-        .content_length()
-        .is_some_and(|length| length > NETWORK_FETCH_RESPONSE_LIMIT_BYTES as u64)
-    {
-        return Err(format!(
-            "network.fetch response exceeds the {} byte limit.",
-            NETWORK_FETCH_RESPONSE_LIMIT_BYTES
-        ));
-    }
     let status = response.status().as_u16();
     let final_url = response.url().to_string();
     let content_type = response
@@ -138,23 +129,23 @@ pub(crate) async fn plugin_network_fetch(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let mut body = Vec::new();
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| {
+    let body = read_limited_response_bytes(
+        response,
+        NETWORK_FETCH_RESPONSE_LIMIT_BYTES,
+        |error| {
             format!(
                 "network.fetch response failed: {}",
                 describe_error_chain(&error)
             )
-        })?;
-        if body.len() + chunk.len() > NETWORK_FETCH_RESPONSE_LIMIT_BYTES {
-            return Err(format!(
+        },
+        || {
+            format!(
                 "network.fetch response exceeds the {} byte limit.",
                 NETWORK_FETCH_RESPONSE_LIMIT_BYTES
-            ));
-        }
-        body.extend_from_slice(&chunk);
-    }
+            )
+        },
+    )
+    .await?;
 
     Ok(json!({
         "ok": (200..300).contains(&status),

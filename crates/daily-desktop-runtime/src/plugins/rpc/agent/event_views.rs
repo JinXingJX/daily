@@ -244,56 +244,48 @@ pub(crate) fn apply_plugin_task_event_view(
 /// the appended text for streamed content, the merged step otherwise.
 pub(crate) fn upsert_plugin_task_event_view(
     event_views: &mut Vec<agent::AgentEventView>,
-    next: agent::AgentEventView,
+    mut next: agent::AgentEventView,
     append_content: bool,
 ) -> agent::AgentEventViewPatch {
-    let Some(existing) = event_views.iter_mut().find(|view| view.id == next.id) else {
-        event_views.push(next.clone());
-        return agent::AgentEventViewPatch::new(next, agent::AgentEventViewMergeStrategy::Replace);
-    };
-    let patch = append_content.then(|| {
-        agent::AgentEventViewPatch::new(
+    let delta_patch = if append_content {
+        Some(agent::AgentEventViewPatch::new(
             next.clone(),
             agent::AgentEventViewMergeStrategy::AppendContent,
-        )
-    });
-    let content = if append_content {
-        format!("{}{}", existing.content, next.content)
-    } else if next.content.is_empty() {
-        existing.content.clone()
+        ))
     } else {
-        next.content.clone()
+        None
     };
-    existing.parser_id = next.parser_id;
-    existing.kind = next.kind;
-    existing.status = next.status;
-    existing.role = next.role;
-    existing.title = next.title;
-    existing.content = content;
-    existing.ply = next.ply;
-    existing.tool_id = next.tool_id;
-    existing.tool_name = next.tool_name;
-    if !next.metadata.is_null() {
-        existing.metadata = merge_metadata(&existing.metadata, next.metadata);
+    let strategy = if append_content {
+        agent::AgentEventViewMergeStrategy::AppendContent
+    } else if next.content.is_empty() {
+        agent::AgentEventViewMergeStrategy::Update
+    } else {
+        if let Some(existing) = event_views.iter().find(|view| view.id == next.id) {
+            if next.metadata.is_null() {
+                next.metadata = existing.metadata.clone();
+            } else {
+                next.metadata = merge_metadata(&existing.metadata, next.metadata);
+            }
+        }
+        agent::AgentEventViewMergeStrategy::Replace
+    };
+    let (index, existed) = agent::AgentEventView::apply_patch(
+        event_views,
+        agent::AgentEventViewPatch::new(next, strategy),
+    );
+    if existed {
+        if let Some(patch) = delta_patch {
+            return patch;
+        }
     }
-    existing.updated_at = next.updated_at;
-    patch.unwrap_or_else(|| {
-        agent::AgentEventViewPatch::new(
-            existing.clone(),
-            agent::AgentEventViewMergeStrategy::Replace,
-        )
-    })
+    agent::AgentEventViewPatch::new(
+        event_views[index].clone(),
+        agent::AgentEventViewMergeStrategy::Replace,
+    )
 }
 
 pub(super) fn merge_metadata(existing: &Value, next: Value) -> Value {
-    match (existing, next) {
-        (Value::Object(base), Value::Object(update)) => {
-            let mut merged = base.clone();
-            merged.extend(update);
-            Value::Object(merged)
-        }
-        (_, next) => next,
-    }
+    agent::AgentEventView::merge_metadata(existing, next)
 }
 
 pub(crate) fn plugin_task_tool_view_id(task_id: &str, ply: usize, tool_id: &str) -> String {

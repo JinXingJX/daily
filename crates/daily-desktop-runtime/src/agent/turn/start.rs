@@ -418,25 +418,15 @@ fn resume_run(
             "ok": input.ok,
             "resume": resume,
         });
-        let observation = AgentToolObservation::resumed(
-            pending.tool_id.clone(),
-            pending.tool_name.clone(),
-            pending.rationale.clone(),
-            pending.input.clone(),
-            pending.pending_message.clone(),
+        let observation = pending.to_resumed_observation(
+            input.ok,
             if input.ok {
                 result_text.clone()
             } else {
                 format!("Async tool failed: {result_text}")
             },
             metadata,
-        )
-        .with_call(pending.call.clone());
-        let observation = if input.ok {
-            observation
-        } else {
-            observation.failed()
-        };
+        );
         let mut prior_tool_observations = pending.observations.clone();
         prior_tool_observations.push(observation);
         let (mut runtime_input, agent_app, request_images, hooks) = continuation_input(

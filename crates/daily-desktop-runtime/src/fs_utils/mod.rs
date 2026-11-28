@@ -7,6 +7,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Maps a raster image file extension (without leading dot, case-insensitive) to its MIME type
+/// for sandboxed plugin image inputs and media registration.
+pub(crate) fn image_mime_for_extension(extension: &str) -> Option<&'static str> {
+    if extension.eq_ignore_ascii_case("png") {
+        Some("image/png")
+    } else if extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg") {
+        Some("image/jpeg")
+    } else if extension.eq_ignore_ascii_case("webp") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Returns whether a MIME type is accepted for multimodal inline turn images.
+pub(crate) fn is_supported_inline_image_mime(mime_type: &str) -> bool {
+    matches!(
+        mime_type,
+        "image/gif" | "image/jpeg" | "image/png" | "image/webp"
+    )
+}
+
 /// Copies on disk with bounded memory. The destination is replaced only after a successful copy.
 pub(crate) fn copy_file_atomically(source: &Path, target: &Path) -> Result<u64, String> {
     let parent = target.parent().ok_or("Copy destination has no parent.")?;

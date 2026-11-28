@@ -8,7 +8,7 @@ use crate::model::{
     ModelToolChoice,
 };
 use crate::plugins::rpc::agent::validate_plugin_prompt_text;
-use crate::plugins::rpc::image::load_model_image;
+use crate::plugins::rpc::image_io::load_model_image;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
