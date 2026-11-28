@@ -6,22 +6,66 @@ use crate::plugins::types::{
 use serde_json::json;
 
 pub(crate) fn known_plugin_ids() -> Vec<&'static str> {
-    vec![
-        BUILTIN_CHART_ID,
-        BUILTIN_WEATHER_ID,
-        BUILTIN_AGENT_HOOKS_ID,
-        "market.mermaid",
-        "market.csv_inspector",
-        "market.prompt_linter",
-    ]
+    builtin_ids()
+        .chain([
+            "market.mermaid",
+            "market.csv_inspector",
+            "market.prompt_linter",
+        ])
+        .collect()
+}
+
+pub(crate) fn builtin_ids() -> impl Iterator<Item = &'static str> {
+    let ids = [BUILTIN_CHART_ID, BUILTIN_WEATHER_ID, BUILTIN_AGENT_HOOKS_ID].into_iter();
+    #[cfg(feature = "native-plugins")]
+    let ids = ids.chain(NATIVE_WORKBENCHES.iter().map(|workbench| workbench.id));
+    ids
 }
 
 pub(crate) fn is_builtin_plugin(plugin_id: &str) -> bool {
-    matches!(
-        plugin_id,
-        BUILTIN_CHART_ID | BUILTIN_WEATHER_ID | BUILTIN_AGENT_HOOKS_ID
-    )
+    builtin_ids().any(|id| id == plugin_id)
 }
+
+#[cfg(feature = "native-plugins")]
+struct NativeWorkbench {
+    id: &'static str,
+    name: &'static str,
+    view: &'static str,
+    icon: &'static str,
+    description: &'static str,
+}
+
+#[cfg(feature = "native-plugins")]
+const NATIVE_WORKBENCHES: &[NativeWorkbench] = &[
+    NativeWorkbench {
+        id: "daily.writer",
+        name: "Writer",
+        view: "writer.workbench",
+        icon: "notebook-pen",
+        description: "管理作品和章节，编辑正文。",
+    },
+    NativeWorkbench {
+        id: "daily.trading_timeline",
+        name: "交易 Timeline",
+        view: "timeline.dashboard",
+        icon: "chart-candlestick",
+        description: "查看和维护市场事件时间线。",
+    },
+    NativeWorkbench {
+        id: "local.daily_journal",
+        name: "日记",
+        view: "journal.main",
+        icon: "calendar-days",
+        description: "查看、撰写和编辑日记。",
+    },
+    NativeWorkbench {
+        id: "daily.short_drama",
+        name: "短剧工坊",
+        view: "shortdrama.workbench",
+        icon: "clapperboard",
+        description: "查看短剧项目，编辑场景剧本和查看分镜。",
+    },
+];
 
 pub(crate) fn push_unique(values: &mut Vec<String>, value: String) {
     if !values.iter().any(|item| item == &value) {
@@ -64,6 +108,39 @@ pub(crate) struct MarketplaceSeed {
 }
 
 pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
+    #[cfg(feature = "native-plugins")]
+    if let Some(workbench) = NATIVE_WORKBENCHES
+        .iter()
+        .find(|workbench| workbench.id == plugin_id)
+    {
+        return PluginManifestView {
+            identifier: workbench.id.into(),
+            name: workbench.name.into(),
+            description: workbench.description.into(),
+            payload_hint: String::new(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            author: "Daily Labs".into(),
+            source: PluginSourceKind::BuiltIn,
+            entry: None,
+            dev_entry: None,
+            dev_url: None,
+            activation: PluginActivation::OnView,
+            installed: true,
+            enabled: true,
+            built_in: true,
+            contributes: PluginContributions {
+                views: vec![super::PluginViewContribution {
+                    id: workbench.view.into(),
+                    title: workbench.name.into(),
+                    icon: Some(workbench.icon.into()),
+                }],
+                ..PluginContributions::default()
+            },
+            settings_schema: json!({}),
+            settings: json!({}),
+            runtime_errors: Vec::new(),
+        };
+    }
     match plugin_id {
         BUILTIN_CHART_ID => PluginManifestView {
             identifier: BUILTIN_CHART_ID.into(),

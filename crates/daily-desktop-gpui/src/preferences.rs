@@ -1,0 +1,232 @@
+use gpui::{point, px, size, App, Bounds, WindowBounds};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
+const WINDOW_STATE: &str = "gpui-window-state.json";
+
+#[derive(Clone, Default)]
+pub struct Preferences {
+    pub theme: String,
+    pub sidebar_width: f32,
+    pub sidebar_collapsed: bool,
+}
+
+#[derive(Deserialize)]
+struct PreferenceExport {
+    version: u32,
+    preferences: HashMap<String, String>,
+}
+
+impl Preferences {
+    pub fn load() -> Self {
+        let stored = data_dirs()
+            .into_iter()
+            .find_map(|dir| {
+                read::<PreferenceExport>(&dir.join("desktop-preferences.json"))
+                    .filter(|export| export.version == 1)
+            })
+            .map(|export| export.preferences)
+            .unwrap_or_default();
+        Self {
+            // Mineral Vellum (light architectural drafting studio) is the default primary polarity.
+            theme: stored
+                .get("daily:theme")
+                .cloned()
+                .unwrap_or_else(|| "light".into()),
+            sidebar_width: stored
+                .get("daily:sidebar-width")
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|value| value.is_finite() && *value > 0.)
+                .map_or(212., |value| value.clamp(180., 320.)),
+            sidebar_collapsed: stored
+                .get("daily:sidebar-collapsed")
+                .is_some_and(|value| value == "true"),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedState {
+    version: u32,
+    last_active: Option<PathBuf>,
+    windows: Vec<SavedWindow>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedWindow {
+    #[serde(rename = "workspacePath")]
+    pub workspace: PathBuf,
+    bounds: SavedBounds,
+    #[serde(default)]
+    maximized: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedBounds {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl SavedWindow {
+    pub fn bounds(&self, cx: &App) -> Option<WindowBounds> {
+        let SavedBounds {
+            x,
+            y,
+            width,
+            height,
+        } = self.bounds;
+        if !(320. ..=16_384.).contains(&width)
+            || !(240. ..=16_384.).contains(&height)
+            || !x.is_finite()
+            || !y.is_finite()
+        {
+            return None;
+        }
+        let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        let visible = cx.displays().iter().any(|display| {
+            let display = display.bounds();
+            bounds.right().min(display.right()) - bounds.left().max(display.left()) >= px(120.)
+                && bounds.bottom().min(display.bottom()) - bounds.top().max(display.top())
+                    >= px(80.)
+        });
+        visible.then_some(if self.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        })
+    }
+}
+
+pub fn saved_windows() -> Vec<SavedWindow> {
+    let Some(mut state) = load_window_state(&data_dirs()) else {
+        return Vec::new();
+    };
+    state.windows.retain_mut(|window| {
+        if !window.workspace.is_absolute() {
+            return false;
+        }
+        let Ok(canonical) = window.workspace.canonicalize() else {
+            return false;
+        };
+        window.workspace = canonical;
+        window.workspace.is_dir()
+    });
+    if let Some(last) = state.last_active.and_then(|path| path.canonicalize().ok()) {
+        state.windows.sort_by_key(|window| window.workspace == last);
+    }
+    state.windows.truncate(12);
+    state.windows
+}
+
+fn load_window_state(data_dirs: &[PathBuf]) -> Option<SavedState> {
+    // Fall back to the pre-GPUI file on the first launch of an existing installation.
+    [WINDOW_STATE, "window-state.json"]
+        .into_iter()
+        .find_map(|name| {
+            data_dirs.iter().find_map(|dir| {
+                read::<SavedState>(&dir.join(name)).filter(|state| state.version == 1)
+            })
+        })
+}
+
+pub fn remember_window(workspace: &Path, bounds: WindowBounds) -> Result<(), String> {
+    let Some(root) = data_dirs().into_iter().next() else {
+        return Ok(());
+    };
+    let path = root.join(WINDOW_STATE);
+    let bounds_value = bounds.get_bounds();
+    let record = SavedWindow {
+        workspace: workspace.to_path_buf(),
+        bounds: SavedBounds {
+            x: bounds_value.origin.x.into(),
+            y: bounds_value.origin.y.into(),
+            width: bounds_value.size.width.into(),
+            height: bounds_value.size.height.into(),
+        },
+        maximized: matches!(bounds, WindowBounds::Maximized(_)),
+    };
+    let mut windows = saved_windows();
+    windows.retain(|saved| saved.workspace != workspace);
+    windows.push(record);
+    if windows.len() > 12 {
+        windows.drain(..windows.len() - 12);
+    }
+    let state = SavedState {
+        version: 1,
+        last_active: Some(workspace.to_path_buf()),
+        windows,
+    };
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let temporary = tempfile::NamedTempFile::new_in(&root).map_err(|error| error.to_string())?;
+    serde_json::to_writer(temporary.as_file(), &state).map_err(|error| error.to_string())?;
+    temporary.persist(path).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn data_dirs() -> Vec<PathBuf> {
+    if let Some(path) = std::env::var_os("DAILY_DESKTOP_STATE_DIR") {
+        return vec![PathBuf::from(path)];
+    }
+    let common = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    };
+    common
+        .into_iter()
+        .flat_map(|root| [root.join("Daily"), root.join("daily")])
+        .collect()
+}
+
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_STATE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_window_state_takes_precedence_over_the_migration_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = [temp.path().to_owned()];
+        let write = |name, workspace: &str| {
+            let state = serde_json::json!({
+                "version": 1,
+                "lastActive": workspace,
+                "windows": [],
+            });
+            std::fs::write(temp.path().join(name), state.to_string()).unwrap();
+        };
+        write("window-state.json", "legacy");
+        assert_eq!(
+            load_window_state(&dirs).unwrap().last_active,
+            Some("legacy".into())
+        );
+        write(WINDOW_STATE, "native");
+        assert_eq!(
+            load_window_state(&dirs).unwrap().last_active,
+            Some("native".into())
+        );
+    }
+}

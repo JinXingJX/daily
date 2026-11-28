@@ -45,7 +45,7 @@ jobs:
         run: npm run package:agent-sdk
 
   test:
-    name: App (${{ matrix.os }})
+    name: Desktop backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -58,8 +58,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.98.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -70,23 +71,46 @@ jobs:
       - name: Rust format
         run: cargo fmt --all --check
       - name: Rust lint
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features daily-app-server/native-plugins -- -D warnings
       - name: Rust tests
         run: npm run test:rust
       - name: Protocol check
         run: npm run check:protocol
-      - name: Renderer tests
-        run: npm run test:renderer
-      - name: Electron sidecar tests
-        run: npm run test:electron
-      - name: Production build
-        run: npm run build
       - name: Plugin SDK type check
-        run: npx tsc -p packages/plugin-sdk/tsconfig.json
+        run: npm run typecheck
+      - name: Plugin SDK stylesheet check
+        run: npm run check:plugin-design
+
+  gpui:
+    name: Native desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: crates/daily-desktop-gpui
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/daily-desktop-gpui
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --features runtime-shaders -- -D warnings
+      - run: cargo test --locked --features runtime-shaders
 
   windows-package:
     name: Windows installer
-    needs: [test, agent-sdk]
+    needs: [test, gpui, agent-sdk]
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -94,28 +118,39 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-release
-      - run: npm ci
-      - name: Build unsigned x64 installer
-        run: npm run package:win
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      - name: Verify packaged sidecar
+          workspaces: |
+            .
+            crates/daily-desktop-gpui
+      - name: Install NSIS
         shell: pwsh
         run: |
-          $sidecar = "release/win-unpacked/resources/bin/daily-app-server.exe"
-          if (!(Test-Path $sidecar)) { throw "Packaged sidecar is missing" }
-      - name: Test the shipped sidecar
-        run: npx vitest run electron/main/sidecar.test.ts
-        env:
-          DAILY_TEST_SIDECAR: release/win-unpacked/resources/bin/daily-app-server.exe
+          if (!(Get-Command makensis.exe -ErrorAction SilentlyContinue) -and !(Test-Path "${env:ProgramFiles(x86)}/NSIS/makensis.exe")) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Build unsigned x64 installer
+        run: npm run package:win
+      - name: Install and verify packaged sidecar
+        shell: pwsh
+        run: |
+          $installer = Get-Item release/gpui/Daily-GPUI-Preview-*-x64.exe
+          $destination = Join-Path $env:RUNNER_TEMP 'daily-installed'
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Daily installer exited with $($install.ExitCode)" }
+          $env:DAILY_TEST_SIDECAR = Join-Path $destination 'daily-app-server.exe'
+          if (!(Test-Path $env:DAILY_TEST_SIDECAR) -or !(Test-Path (Join-Path $destination 'daily-desktop-gpui.exe'))) {
+            throw 'Installed Daily executable is missing'
+          }
+          cargo test --locked -p daily-app-server --features native-plugins --test protocol
       - uses: actions/upload-artifact@v4
         with:
           name: Daily-windows-x64
-          path: release/*.exe
+          path: release/gpui/*.exe
           if-no-files-found: error
           retention-days: 7

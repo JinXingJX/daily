@@ -68,6 +68,12 @@ const MAX_CODEX_AUTH_FILE_BYTES: usize = 2 * 1024 * 1024;
 #[cfg(feature = "login")]
 const CODEX_AUTH_FILE: &str = "auth.json";
 #[cfg(feature = "login")]
+const CODEX_INSTALLATION_ID_FILE: &str = "installation_id";
+#[cfg(feature = "login")]
+const MAX_CODEX_INSTALLATION_ID_BYTES: usize = 256;
+#[cfg(feature = "login")]
+const DEFAULT_CODEX_FEDRAMP_URL: &str = "https://gov.chatgpt.com/backend-api/codex";
+#[cfg(feature = "login")]
 const CODEX_REFRESH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 #[cfg(feature = "login")]
 const CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -417,8 +423,18 @@ impl CodexRequestIdentity {
             _ => format!("daily-turn-{request_seed}"),
         };
 
+        #[cfg(feature = "login")]
+        let installation_id = if config.provider_kind == ModelProviderKind::CodexLogin {
+            read_codex_installation_id(config.codex_home.as_deref())
+                .unwrap_or_else(|| pseudo_uuid("daily-installation", codex_home))
+        } else {
+            pseudo_uuid("daily-installation", codex_home)
+        };
+        #[cfg(not(feature = "login"))]
+        let installation_id = pseudo_uuid("daily-installation", codex_home);
+
         Self {
-            installation_id: pseudo_uuid("daily-installation", codex_home),
+            installation_id,
             session_id: pseudo_uuid("daily-session", &session_seed),
             thread_id: pseudo_uuid("daily-thread", &thread_seed),
             turn_id: pseudo_uuid("daily-turn", &turn_seed),
@@ -549,11 +565,11 @@ fn codex_model_and_reasoning(model: &str) -> (String, Option<&str>) {
             Some(CODEX_DEFAULT_REASONING_EFFORT),
         );
     }
-    for effort in ["xhigh", "medium", "high", "low"] {
+    for effort in crate::types::DEFAULT_CODEX_REASONING_EFFORTS.iter().rev() {
         if let Some(base_model) = model.strip_suffix(&format!("-{effort}")) {
             let base_model = base_model.trim();
             if !base_model.is_empty() {
-                return (base_model.to_string(), Some(effort));
+                return (base_model.to_string(), Some(*effort));
             }
         }
     }
@@ -561,6 +577,24 @@ fn codex_model_and_reasoning(model: &str) -> (String, Option<&str>) {
         codex_model_slug(model).unwrap_or(model).to_string(),
         (model.is_empty()).then_some(CODEX_DEFAULT_REASONING_EFFORT),
     )
+}
+
+#[cfg(feature = "login")]
+fn read_codex_installation_id(codex_home: Option<&str>) -> Option<String> {
+    let path = codex_home_path(codex_home)
+        .ok()?
+        .join(CODEX_INSTALLATION_ID_FILE);
+    if !path.is_file() {
+        return None;
+    }
+    let raw = read_limited_utf8(&path, MAX_CODEX_INSTALLATION_ID_BYTES, "Codex installation id")
+        .ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|ch| !ch.is_ascii_control() && !ch.is_ascii_whitespace()))
+    .then(|| trimmed.to_string())
 }
 
 fn codex_service_tier() -> Option<String> {
@@ -834,6 +868,16 @@ async fn send_login_request_with_refresh(
 }
 
 #[cfg(feature = "login")]
+fn codex_responses_endpoint(base_url: &str, is_fedramp_account: bool) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    if is_fedramp_account && trimmed == super::DEFAULT_CODEX_URL {
+        format!("{DEFAULT_CODEX_FEDRAMP_URL}/responses")
+    } else {
+        format!("{trimmed}/responses")
+    }
+}
+
+#[cfg(feature = "login")]
 async fn send_codex_request(
     http: &Client,
     config: &ModelConfig,
@@ -842,7 +886,7 @@ async fn send_codex_request(
     stream: bool,
     identity: &CodexRequestIdentity,
 ) -> Result<Response, String> {
-    let endpoint = format!("{}/responses", config.base_url.trim_end_matches('/'));
+    let endpoint = codex_responses_endpoint(&config.base_url, auth.is_fedramp_account);
     let originator = codex_originator();
     let client_version = codex_client_version();
     let user_agent = codex_user_agent(&originator, &client_version);
@@ -857,6 +901,7 @@ async fn send_codex_request(
         .header("session-id", &identity.session_id)
         .header("thread-id", &identity.thread_id)
         .header("x-client-request-id", &identity.thread_id)
+        .header(X_CODEX_INSTALLATION_ID_HEADER, &identity.installation_id)
         .header(X_CODEX_WINDOW_ID_HEADER, &identity.window_id)
         .header(CONTENT_TYPE, "application/json")
         .body(body);
@@ -1029,6 +1074,68 @@ mod tests {
             .as_deref(),
             Some("1.2.3")
         );
+    }
+
+    #[test]
+    fn codex_model_and_reasoning_parses_all_supported_efforts() {
+        for effort in [
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ] {
+            let model = format!("gpt-6.2-sol-{effort}");
+            let (base, parsed) = codex_model_and_reasoning(&model);
+            assert_eq!(base, "gpt-6.2-sol");
+            assert_eq!(parsed, Some(effort));
+        }
+        assert_eq!(
+            codex_model_and_reasoning("gpt-6.2-sol"),
+            ("gpt-6.2-sol".into(), None)
+        );
+    }
+
+    #[cfg(feature = "login")]
+    #[test]
+    fn codex_responses_endpoint_routes_fedramp_default_url() {
+        assert_eq!(
+            codex_responses_endpoint(crate::DEFAULT_CODEX_URL, false),
+            "https://chatgpt.com/backend-api/codex/responses"
+        );
+        assert_eq!(
+            codex_responses_endpoint(crate::DEFAULT_CODEX_URL, true),
+            "https://gov.chatgpt.com/backend-api/codex/responses"
+        );
+        assert_eq!(
+            codex_responses_endpoint("https://custom.example/codex/", true),
+            "https://custom.example/codex/responses"
+        );
+    }
+
+    #[cfg(feature = "login")]
+    #[test]
+    fn read_codex_installation_id_reads_valid_file_and_ignores_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "daily-codex-install-id-{}-{}",
+            std::process::id(),
+            crate::util::unique_stamp()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            read_codex_installation_id(Some(dir.to_str().unwrap())),
+            None
+        );
+
+        let id_path = dir.join(CODEX_INSTALLATION_ID_FILE);
+        fs::write(&id_path, "  11111111-2222-4333-8444-555555555555\n").unwrap();
+        assert_eq!(
+            read_codex_installation_id(Some(dir.to_str().unwrap())).as_deref(),
+            Some("11111111-2222-4333-8444-555555555555")
+        );
+
+        fs::write(&id_path, "   \n").unwrap();
+        assert_eq!(
+            read_codex_installation_id(Some(dir.to_str().unwrap())),
+            None
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

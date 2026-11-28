@@ -15,6 +15,11 @@ pub(crate) fn plugin_file_read_text(
     payload: Value,
 ) -> Result<Value, String> {
     let path = resolve_plugin_file_path(project_root, plugin_id, plugin_payload_path(&payload)?)?;
+    if payload.get("allowMissing") == Some(&Value::Bool(true))
+        && !path.try_exists().map_err(|error| error.to_string())?
+    {
+        return Ok(json!({ "content": null }));
+    }
     let content = read_limited_text(
         &path,
         FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES,

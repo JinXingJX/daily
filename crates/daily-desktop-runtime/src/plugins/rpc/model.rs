@@ -3,8 +3,9 @@ use crate::limits::{
     MAX_OUTPUT_TOKENS, MAX_PLUGIN_PROMPT_BYTES, MAX_PLUGIN_SYSTEM_PROMPT_BYTES, MAX_TURN_IMAGES,
 };
 use crate::model::{
-    complete_model, normalize_provider_model, ModelCompletionRequest, ModelConfig,
-    ModelInlineImage, ModelMessage, ModelProviderKind, ModelToolChoice,
+    complete_model, normalize_provider_model, types::DEFAULT_CODEX_REASONING_EFFORTS,
+    ModelCompletionRequest, ModelConfig, ModelInlineImage, ModelMessage, ModelProviderKind,
+    ModelToolChoice,
 };
 use crate::plugins::rpc::agent::validate_plugin_prompt_text;
 use crate::plugins::rpc::image::load_model_image;
@@ -213,8 +214,6 @@ fn plugin_model_images(
         .collect()
 }
 
-const REASONING_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
-
 /// Lets a plugin pick a lighter reasoning effort for a single call. Codex encodes the effort as a
 /// model-name suffix (`<model>-<effort>`); other providers ignore the hint.
 fn apply_reasoning_effort(
@@ -222,10 +221,10 @@ fn apply_reasoning_effort(
     provider: ModelProviderKind,
     effort: &str,
 ) -> Result<(), String> {
-    if !REASONING_EFFORTS.contains(&effort) {
+    if !DEFAULT_CODEX_REASONING_EFFORTS.contains(&effort) {
         return Err(format!(
             "model.invoke reasoningEffort must be one of {}.",
-            REASONING_EFFORTS.join(", ")
+            DEFAULT_CODEX_REASONING_EFFORTS.join(", ")
         ));
     }
     if !matches!(
@@ -235,8 +234,9 @@ fn apply_reasoning_effort(
     {
         return Ok(());
     }
-    let base = REASONING_EFFORTS
+    let base = DEFAULT_CODEX_REASONING_EFFORTS
         .iter()
+        .rev()
         .find_map(|known| model.trim().strip_suffix(&format!("-{known}")))
         .unwrap_or(model.trim())
         .to_string();
@@ -289,12 +289,12 @@ mod tests {
 
         let model_only = PluginModelSelection {
             auth_config_id: None,
-            model: Some("gpt-5.4-low".into()),
+            model: Some("gpt-6.2-sol-low".into()),
         };
         let mut config = two_provider_config();
         apply_model_selection(&mut config, &model_only).unwrap();
         assert_eq!(config.auth_config_id, "codex-default");
-        assert_eq!(config.model, "gpt-5.4-low");
+        assert_eq!(config.model, "gpt-6.2-sol-low");
     }
 
     #[test]
@@ -340,12 +340,16 @@ mod tests {
 
         apply_reasoning_effort(&mut plain, ModelProviderKind::CodexApiKey, "low").unwrap();
         assert_eq!(plain, "gpt-6.1-sol-low");
+        apply_reasoning_effort(&mut plain, ModelProviderKind::CodexLogin, "max").unwrap();
+        assert_eq!(plain, "gpt-6.1-sol-max");
+        apply_reasoning_effort(&mut plain, ModelProviderKind::CodexLogin, "ultra").unwrap();
+        assert_eq!(plain, "gpt-6.1-sol-ultra");
         assert!(accepts_images(ModelProviderKind::CodexApiKey));
 
         let mut other = "claude-x".to_string();
         apply_reasoning_effort(&mut other, ModelProviderKind::AnthropicMessages, "low").unwrap();
         assert_eq!(other, "claude-x");
 
-        assert!(apply_reasoning_effort(&mut model, ModelProviderKind::CodexLogin, "max").is_err());
+        assert!(apply_reasoning_effort(&mut model, ModelProviderKind::CodexLogin, "turbo").is_err());
     }
 }

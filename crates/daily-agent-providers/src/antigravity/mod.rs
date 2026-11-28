@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 // The client's updater; its manifest names the newest released version.
 const VERSION_MANIFEST_URL: &str = "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml";
-const FALLBACK_VERSION: &str = "2.23.1";
+const FALLBACK_VERSION: &str = "2.35.1";
 const VERSION_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 // Tool calls are not streamed: headers and the whole call arrive only after the model
 // finishes generating it, which takes minutes for a full document rewrite.
@@ -322,7 +322,8 @@ fn parse_catalog(payload: &Value, current_model: &str) -> Result<AntigravityMode
     let mut models = entries
         .keys()
         .filter(|id| {
-            (id.starts_with("gemini") || id.starts_with("claude")) && !id.contains("image")
+            (id.starts_with("gemini") || id.starts_with("claude") || id.starts_with("gpt"))
+                && !id.contains("image")
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -339,7 +340,7 @@ fn parse_catalog(payload: &Value, current_model: &str) -> Result<AntigravityMode
         .or_else(|| models.iter().find(|m| m.starts_with("gemini")))
         .or_else(|| models.first())
         .cloned()
-        .ok_or("Antigravity returned no usable Gemini or Claude text model.")?;
+        .ok_or("Antigravity returned no usable text model.")?;
     Ok(AntigravityModelCatalog {
         models,
         default_model,
@@ -548,7 +549,17 @@ fn contents(messages: &[ModelMessage], tools: &[ModelToolDefinition]) -> Vec<Val
                 let from_gemini = message.provider == PROVIDER_GEMINI;
                 let mut parts = Vec::new();
                 if !message.content.trim().is_empty() || message.tool_calls.is_empty() {
-                    parts.push(json!({"text":message.content}));
+                    let mut part = json!({"text":message.content});
+                    if from_gemini {
+                        if let Some(signature) = message
+                            .provider_items
+                            .first()
+                            .and_then(|item| item.get("thoughtSignature"))
+                        {
+                            part["thoughtSignature"] = signature.clone();
+                        }
+                    }
+                    parts.push(part);
                 }
                 for call in &message.tool_calls {
                     // A tool that is no longer declared cannot be replayed as a call.
@@ -680,6 +691,9 @@ fn append_response(
             }
             if let Some(chunk) = part.get("text").and_then(Value::as_str) {
                 text.push_str(chunk);
+                if let Some(signature) = part.get("thoughtSignature") {
+                    result.provider_items = vec![json!({ "thoughtSignature": signature })];
+                }
             }
             if let Some(call) = part.get("functionCall") {
                 let name = call
@@ -1304,10 +1318,18 @@ mod tests {
 
     #[test]
     fn catalog_preserves_selection_and_prefers_recommended_gemini() {
-        let payload = json!({"models":{"claude-sonnet":{"recommended":true},"gemini-flash":{},"gemini-pro":{"recommended":true},"gemini-image":{},"internal":{}}});
+        let payload = json!({"models":{"claude-sonnet":{"recommended":true},"gemini-flash":{},"gemini-pro":{"recommended":true},"gpt-oss-120b":{},"gemini-image":{},"internal":{}}});
         let catalog = parse_catalog(&payload, "retired").unwrap();
         assert_eq!(catalog.default_model, "gemini-pro");
-        assert_eq!(catalog.models.len(), 3);
+        assert_eq!(
+            catalog.models,
+            vec![
+                "claude-sonnet",
+                "gemini-flash",
+                "gemini-pro",
+                "gpt-oss-120b",
+            ]
+        );
         assert_eq!(
             parse_catalog(&payload, "claude-sonnet")
                 .unwrap()
@@ -1347,5 +1369,31 @@ mod tests {
         assert_eq!(schema["required"], json!(["path"]));
         assert!(schema.get("additionalProperties").is_none());
         assert!(schema["properties"]["path"].get("minLength").is_none());
+    }
+
+    #[test]
+    fn text_thought_signature_is_captured_and_replayed_only_for_gemini() {
+        let mut result = ModelCompletionResponse::default();
+        let payload = json!({"response":{"candidates":[{"content":{"parts":[{"text":"Answer","thoughtSignature":"sig-text-1"}]}}]}});
+        assert_eq!(
+            append_response(&payload, &HashMap::new(), &mut result).unwrap(),
+            "Answer"
+        );
+        assert_eq!(
+            result.provider_items,
+            vec![json!({ "thoughtSignature": "sig-text-1" })]
+        );
+
+        let mut gemini_msg = ModelMessage::assistant("Answer");
+        gemini_msg.provider = PROVIDER_GEMINI.into();
+        gemini_msg.provider_items = result.provider_items.clone();
+        let replayed = contents(&[gemini_msg], &[]);
+        assert_eq!(replayed[0]["parts"][0]["thoughtSignature"], "sig-text-1");
+
+        let mut non_gemini_msg = ModelMessage::assistant("Answer");
+        non_gemini_msg.provider = "anthropic".into();
+        non_gemini_msg.provider_items = result.provider_items;
+        let not_replayed = contents(&[non_gemini_msg], &[]);
+        assert!(not_replayed[0]["parts"][0].get("thoughtSignature").is_none());
     }
 }

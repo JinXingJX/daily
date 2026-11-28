@@ -5,7 +5,7 @@ use crate::agent::sdk::{
     AgentTask, AgentTaskEvent, AgentTaskRunResult, AgentToolCallRecord, AgentToolObservation,
     AgentToolSpec, DynamicAgentToolDefinition, ObservationBudget, SubAgentConfig, SubAgentFrame,
 };
-use crate::agent::turn::prompt::{effective_agent_config, effective_model_config};
+use crate::agent::composition::AgentSpec;
 use crate::agent::{drive_turn, AgentEvent, AgentStore, DriveTurnResult, TurnRuntimeInput};
 use crate::limits::{
     MAX_PLUGIN_CONTEXT_BLOCKS, MAX_PLUGIN_PROMPT_BYTES, MAX_PLUGIN_SYSTEM_PROMPT_BYTES,

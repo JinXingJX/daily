@@ -7,25 +7,26 @@ Thanks for your interest! Bug reports, docs fixes, and pull requests are welcome
 Follow the [quick start](README.md#quick-start), then make sure everything passes:
 
 ```bash
-npm test                                              # Rust tests, protocol check, renderer + Electron tests, build
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+rustup component add --toolchain 1.98.1 rustfmt clippy
+npm ci
+npm test
+cargo +1.98.1 fmt --all --check
+cargo +1.98.1 clippy --locked --workspace --all-targets --features daily-app-server/native-plugins -- -D warnings
 ```
 
 `AGENTS.md` describes the code layout and conventions in more detail (it is also what coding agents read).
 
 ## Making changes
 
-- **Keep Rust the source of truth for wire types.** Add serialized types with the `cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))` derive and run `npm run gen:protocol`. Never edit `src/generated/`, `electron/shared/commands.generated.ts`, or `packages/plugin-sdk/src/methods.generated.ts` by hand.
+- **Keep Rust the source of truth for the protocol.** Shared frame types live in `crates/daily-app-protocol`. Generate the TypeScript SDK method list with `npm run gen:protocol` when changing plugin RPC methods.
 - **New desktop command:** declare it in `desktop_commands!` (`crates/daily-desktop-runtime/src/runtime/mod.rs`) and keep the handler thin; put desktop logic in `daily-desktop-runtime` and reusable agent execution in `daily-agent-core`.
 - **New plugin RPC method:** see [docs/plugin-development.md](docs/plugin-development.md#adding-a-host-api-method).
-- **UI text:** write English in `t("…")` and add the Chinese translation to `src/i18n/zh-CN.ts`. Rust messages are English; runtime text shown in the UI needs a template in `packages/plugin-sdk/src/hostText.ts`.
-- **Security-sensitive code** (paths, network, IPC, plugin frames, settings scopes) needs a regression test at the lowest layer that enforces the rule. See [SECURITY.md](SECURITY.md).
-- **Tests:** Rust unit tests live next to the code; renderer and Electron tests use Vitest (`*.test.ts(x)`). Add a focused test for every bug fix.
+- **Security-sensitive code** such as paths, network, protocol frames or settings scopes needs a regression test at the lowest layer that enforces the rule. See [SECURITY.md](SECURITY.md).
+- **Tests:** Rust unit tests live next to the code. The sidecar protocol integration test and macOS text test live in their crates’ `tests/` directories.
 
 ## Style
 
-- TypeScript: strict mode, two-space indentation, React function components, `PascalCase` components and types, `useSomething` hooks, `@/` imports in the renderer, `cn()` for class names, primitives from `src/components/ui/`.
+- TypeScript SDK: strict mode and two-space indentation.
 - Rust: `rustfmt` defaults and warning-free Clippy.
 - Comments explain why, not what.
 

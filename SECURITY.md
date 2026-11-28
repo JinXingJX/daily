@@ -20,7 +20,7 @@ Daily runs AI agents and plugins on your machine with access to a workspace fold
 - **Workspace contents.** Opening a folder you did not create (for example a cloned repository) must not leak your credentials or run code:
   - provider configurations in a workspace's project `settings.json` are ignored, so a repository cannot change where your keys go;
   - local development plugins require an absolute manifest path and a `localhost` dev server URL, so `.daily/plugins.json` from a repository cannot load code it ships or hosts remotely.
-- **Plugins and the app.** Plugins are trusted ES modules in the app renderer. They can access the app DOM and share its event loop; Shadow DOM provides style isolation only. Host RPC still validates paths, payloads and enablement, uses atomic writes and keeps provider credentials in Rust. Those checks protect host operations; they are not a sandbox between plugins and the app.
+- **Native extension isolation.** Installable WebAssembly components run in the Rust sidecar with bounded memory and execution. The host import binds RPC calls to the installed plugin identity and validates paths, payloads, activation and network requests. Components receive no direct WASI filesystem, process or network imports.
 
 **Out of scope:**
 

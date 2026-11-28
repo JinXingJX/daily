@@ -1,0 +1,10 @@
+package daily:plugin@0.1.0;
+
+interface host-api {
+    call: func(method: string, payload-json: string) -> result<string, string>;
+}
+
+world extension {
+    import host-api;
+    export dispatch: func(event-json: string) -> result<string, string>;
+}

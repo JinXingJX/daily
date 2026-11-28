@@ -11,14 +11,15 @@ use crate::runtime::commands::session::{
     stop_session_turn,
 };
 use crate::runtime::commands::settings::{
-    delete_auth_settings_content, get_antigravity_auth_status, get_antigravity_model_catalog,
-    get_app_snapshot, get_codex_auth_status, refresh_antigravity_models, reload_settings,
-    save_auth_settings_content, save_codex_auth_settings_content, save_settings_file_content,
-    start_antigravity_login, start_codex_login,
+    check_harnesses_availability_cmd, delete_auth_settings_content, delete_harness_config_content,
+    get_app_snapshot, get_codex_auth_status, harness_respond_interaction, list_projected_skills,
+    probe_harness, reload_settings, save_auth_settings_content, save_codex_auth_settings_content,
+    save_harness_config_content, save_settings_file_content, set_default_harness_content,
+    set_session_runtime_content, start_codex_login,
 };
 use crate::runtime::commands::workspace::{
-    bind_session_agent, create_agent_app, create_workspace_node, delete_agent_app,
-    delete_workspace_node, list_context_roots, move_workspace_node, open_session,
+    add_project, bind_session_agent, create_agent_app, create_workspace_node, delete_agent_app,
+    delete_workspace_node, list_context_roots, move_workspace_node, open_session, remove_project,
     rename_workspace_node, update_agent_app,
 };
 use crate::runtime::context::RuntimeContext;
@@ -85,12 +86,18 @@ impl DailyRuntime {
             capability_handlers: Mutex::new(Default::default()),
             worker_catalog: Mutex::new(Default::default()),
             router_started: Default::default(),
+            #[cfg(feature = "native-plugins")]
+            native_plugin_runner: Default::default(),
             agent_checkpoints: Arc::new(crate::agent_checkpoints::SqliteCheckpointStore::open(
                 &project_root,
             )?),
             tasks: crate::tasks::TaskStore::open(&project_root)?,
+            terminals: Default::default(),
+            mcp: Default::default(),
+            harnesses: Default::default(),
             state: Mutex::new(app_state),
             plugin_storage_lock: Mutex::new(()),
+            projected_skills_lock: Mutex::new(()),
             plugin_agent_sessions: Mutex::new(Default::default()),
             turn_tasks: Mutex::new(Default::default()),
             http,
@@ -104,6 +111,23 @@ impl DailyRuntime {
 
     pub fn project_root(&self) -> &Path {
         &self.handle.store.project_root
+    }
+
+    pub fn shutdown(&self) {
+        #[cfg(feature = "native-plugins")]
+        if let Ok(mut runner) = self.handle.store.native_plugin_runner.lock() {
+            if let Some(runner) = runner.take() {
+                runner.abort();
+            }
+        }
+        if let Ok(turns) = self.handle.store.turn_tasks.lock() {
+            for turn in turns.values() {
+                turn.stop();
+            }
+        }
+        self.handle.store.harnesses.shutdown_all();
+        self.handle.store.mcp.shutdown();
+        self.handle.store.terminals.close_all();
     }
 
     #[cfg(test)]
@@ -128,13 +152,13 @@ impl DailyRuntime {
 
     pub async fn invoke(&self, method: &str, params: Value) -> CoreResult<Value> {
         crate::workers::start_dispatcher(&self.handle);
+        #[cfg(feature = "native-plugins")]
+        commands::native_plugins::start_runner(&self.handle);
         dispatch(self.handle.clone(), method, params).await
     }
 }
 
-/// Declares every desktop command once. The macro produces both the dispatcher
-/// and [`DESKTOP_COMMANDS`], which is exported to the Electron IPC allowlist so
-/// the two can never drift apart.
+/// Generates the dispatcher and public command list from the same declaration.
 macro_rules! desktop_commands {
     ($app:ident, $state:ident, $params:ident; $($name:literal => $call:expr,)+) => {
         /// Names of all commands accepted by [`DailyRuntime::invoke`].
@@ -153,10 +177,18 @@ macro_rules! desktop_commands {
 
 desktop_commands! { app, state, params;
     "get_app_snapshot" => get_app_snapshot(state)?,
+    "create_worktree_session" => crate::worktrees::create(app, parse_input(&params)?).await?,
+    "get_workspace_snapshot" => events::workspace_snapshot(state)?,
+    "get_session_snapshot" => events::session_snapshot(&app, parse_input(&params)?)?,
+    "observe_state" => events::observe(&app, parse_input(&params)?)?,
+    "unobserve_state" => events::unobserve(&app, parse_input(&params)?)?,
     "worker_directory" => crate::workers::directory(state)?,
     "worker_threads" => crate::workers::threads(state)?,
     "worker_session" => crate::workers::session(state, parse_input(&params)?)?,
+    "worker_open" => crate::workers::open_view_thread(state, parse_input(&params)?)?,
     "worker_send" => crate::workers::send(state, None, parse_input(&params)?)?,
+    "worker_set_runtime" => crate::workers::set_runtime(state, parse_input(&params)?)?,
+    "worker_get_runtime" => crate::workers::get_runtime(state, parse_input(&params)?)?,
     "capability_runs" => crate::capabilities::runs(state, parse_input(&params)?)?,
     "capability_decide" => crate::capabilities::decide(&app, parse_input(&params)?)?,
     "capability_respond" => crate::capabilities::respond(&app, parse_input(&params)?)?,
@@ -168,19 +200,25 @@ desktop_commands! { app, state, params;
     "prompt_delete" => crate::prompts::delete(state, parse_input(&params)?)?,
     "get_task_runtime_status" => serde_json::json!({"isRunning": state.tasks.has_active()?}),
     "list_workspace_tasks" => state.tasks.workspace_tasks()?,
-    "workspace_task" => state.tasks.workspace_task(parse_input(&params)?)?,
+    "workspace_task" => crate::workers::workspace_task(&app, parse_input(&params)?)?,
     "reload_settings" => reload_settings(app, state)?,
     "get_codex_auth_status" => get_codex_auth_status(parse_input(&params)?, state)?,
     "save_codex_auth_settings_content" => save_codex_auth_settings_content(app, parse_input(&params)?, state)?,
     "start_codex_login" => start_codex_login(parse_input(&params)?, state)?,
-    "get_antigravity_auth_status" => get_antigravity_auth_status().await,
-    "start_antigravity_login" => start_antigravity_login().await?,
-    "get_antigravity_model_catalog" => get_antigravity_model_catalog(state).await?,
-    "refresh_antigravity_models" => refresh_antigravity_models(app, parse_input(&params)?, state).await?,
+    "save_harness_config" => save_harness_config_content(app, parse_input(&params)?, state)?,
+    "delete_harness_config" => delete_harness_config_content(app, parse_input(&params)?, state)?,
+    "check_harnesses_availability" => check_harnesses_availability_cmd(state)?,
+    "set_default_harness" => set_default_harness_content(app, parse_input(&params)?, state)?,
+    "set_session_runtime" => set_session_runtime_content(app, parse_input(&params)?, state)?,
+    "probe_harness" => probe_harness(app, parse_input(&params)?, state).await?,
+    "harness_respond_interaction" => harness_respond_interaction(app, parse_input(&params)?, state)?,
+    "list_projected_skills" => list_projected_skills(state)?,
     "save_auth_settings_content" => save_auth_settings_content(app, parse_input(&params)?, state)?,
     "delete_auth_settings_content" => delete_auth_settings_content(app, parse_input(&params)?, state)?,
     "save_settings_file_content" => save_settings_file_content(app, parse_input(&params)?, state)?,
     "create_workspace_node" => create_workspace_node(app, parse_input(&params)?, state)?,
+    "add_project" => add_project(app, parse_input(&params)?, state)?,
+    "remove_project" => remove_project(app, parse_input(&params)?, state)?,
     "rename_workspace_node" => rename_workspace_node(app, parse_input(&params)?, state)?,
     "move_workspace_node" => move_workspace_node(app, parse_input(&params)?, state)?,
     "delete_workspace_node" => delete_workspace_node(app, parse_input(&params)?, state)?,
@@ -200,6 +238,8 @@ desktop_commands! { app, state, params;
     "reload_plugins" => reload_plugins(app, state)?,
     "plugin_media_register" => plugin_media_register(parse_input(&params)?, state)?,
     "plugin_media_source" => plugin_media_source(parse_input(&params)?, state)?,
+    "native_plugin_install" => commands::native_plugins::install(app, parse_input(&params)?, state).await?,
+    "native_plugin_dispatch" => commands::native_plugins::dispatch(app, parse_input(&params)?, state).await?,
     "plugin_module" => plugin_module(parse_input(&params)?, state)?,
     "plugin_host_rpc" => plugin_host_rpc(app, parse_input(&params)?, state).await?,
     "plugin_rpc_result" => plugin_rpc_result(app, parse_input(&params)?, state)?,
@@ -208,6 +248,22 @@ desktop_commands! { app, state, params;
     "retry_session_turn" => retry_session_turn(app, parse_input(&params)?, state)?,
     "continue_session_turn" => continue_session_turn(app, parse_input(&params)?, state)?,
     "stop_session_turn" => stop_session_turn(app, parse_input(&params)?, state)?,
+    "terminal_list" => state.terminals.list()?,
+    "terminal_create" => state.terminals.create(app, state, parse_input(&params)?)?,
+    "terminal_write" => state.terminals.write(parse_input(&params)?)?,
+    "terminal_resize" => state.terminals.resize(parse_input(&params)?)?,
+    "terminal_close" => state.terminals.close(&app, parse_input(&params)?)?,
+    "terminal_history" => state.terminals.history(parse_input(&params)?)?,
+    "terminal_saved_sessions" => crate::terminal_sessions::load(&state.project_root)?,
+    "terminal_claude_quota" => state.terminals.claude_quota(&state.project_root, parse_input(&params)?)?,
+    "project_list_files" => crate::project_inspect::list_files(state, parse_input(&params)?)?,
+    "project_read_file" => crate::project_inspect::read_file(state, parse_input(&params)?)?,
+    "project_git_changes" => crate::project_inspect::git_changes(state, parse_input(&params)?)?,
+    "board_list" => crate::boards::list(&state.project_root)?,
+    "board_get" => crate::boards::get(&state.project_root, parse_input(&params)?)?,
+    "board_save" => crate::boards::save(&app, parse_input(&params)?)?,
+    "board_propose" => crate::boards::propose(&app, parse_input(&params)?)?,
+    "board_delete" => crate::boards::delete(&app, parse_input(&params)?)?,
 }
 
 pub(crate) fn parse_input<T: for<'de> Deserialize<'de>>(params: &Value) -> CoreResult<T> {
@@ -219,33 +275,6 @@ pub(crate) fn parse_input<T: for<'de> Deserialize<'de>>(params: &Value) -> CoreR
 pub(crate) fn to_value<T: Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value)
         .map_err(|error| format!("Failed to serialize command result: {error}"))
-}
-
-#[cfg(all(test, feature = "ts"))]
-mod ts_export {
-    use super::DESKTOP_COMMANDS;
-    use std::path::Path;
-
-    /// Writes the Electron IPC allowlist and a barrel for the ts-rs bindings.
-    /// Run through `npm run gen:protocol`.
-    #[test]
-    fn export_bindings_desktop_commands() {
-        let app_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let names = DESKTOP_COMMANDS
-            .iter()
-            .map(|name| format!("  \"{name}\","))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let commands = format!(
-            "// Generated from daily-desktop-runtime `desktop_commands!`. Do not edit; run `npm run gen:protocol`.\n\
-             export const DESKTOP_COMMANDS = [\n{names}\n] as const;\n"
-        );
-        std::fs::write(
-            app_root.join("electron/shared/commands.generated.ts"),
-            commands,
-        )
-        .unwrap();
-    }
 }
 
 #[cfg(test)]

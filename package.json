@@ -1,6 +1,6 @@
 {
   "name": "daily",
-  "description": "Local agent workbench powered by Electron, React, and a Rust sidecar",
+  "description": "Local agent workbench built with GPUI and a Rust sidecar",
   "author": "JinXingJX",
   "license": "MIT",
   "homepage": "https://github.com/JinXingJX/daily",
@@ -17,127 +17,24 @@
   "engines": {
     "node": ">=22.12.0"
   },
-  "main": "./out/main/index.js",
   "scripts": {
-    "backend:check": "cargo check --workspace",
-    "backend:build": "cargo build -p daily-app-server",
-    "backend:release": "cargo build --release -p daily-app-server",
-    "dev": "npm run backend:build && electron-vite dev --watch",
-    "dev:web": "vite",
+    "dev": "node scripts/run-gpui.mjs run",
+    "build": "node scripts/run-gpui.mjs build",
+    "backend:build": "cargo +1.98.1 build --locked -p daily-app-server --features native-plugins",
+    "package:mac": "bash scripts/package-gpui-mac.sh",
+    "package:win": "powershell -NoProfile -File scripts/package-gpui-win.ps1",
+    "test": "npm run test:rust && npm run test:gpui && npm run check:protocol && npm run typecheck",
+    "test:rust": "cargo +1.98.1 test --locked --workspace --features daily-app-server/native-plugins",
+    "test:gpui": "cargo +1.98.1 test --locked --manifest-path crates/daily-desktop-gpui/Cargo.toml --features runtime-shaders",
+    "typecheck": "tsc -p packages/plugin-sdk/tsconfig.json",
     "gen:protocol": "node scripts/gen-protocol.mjs",
     "check:protocol": "node scripts/gen-protocol.mjs --check",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.electron.json",
-    "build": "npm run typecheck && electron-vite build",
-    "preview": "electron-vite preview",
-    "package:mac": "npm run backend:release && npm run build && electron-builder --mac zip --arm64 && bash scripts/create-dmg.sh",
-    "test:rust": "cargo test --workspace",
-    "check:agent-sdk": "node scripts/check-agent-sdk.mjs",
-    "package:agent-sdk": "node scripts/package-agent-sdk.mjs",
-    "test:renderer": "vitest run src",
-    "test:plugin-capabilities": "node scripts/test-plugin-capabilities.mjs",
-    "test:worker-router": "node scripts/test-worker-router.mjs",
-    "test:task-runtime": "node scripts/test-task-runtime.mjs",
-    "test:electron": "npm run backend:build && vitest run electron",
-    "test": "npm run test:rust && npm run check:protocol && npm run test:renderer && npm run test:electron && npm run build",
-    "package:win": "npm run backend:release && npm run build && electron-builder --win nsis --x64 --publish never",
     "gen:plugin-design": "node scripts/sync-plugin-design.mjs",
-    "check:plugin-design": "node scripts/sync-plugin-design.mjs --check"
-  },
-  "dependencies": {
-    "@radix-ui/react-checkbox": "^1.3.3",
-    "@radix-ui/react-dialog": "^1.1.15",
-    "@radix-ui/react-scroll-area": "^1.2.10",
-    "@radix-ui/react-select": "^2.2.6",
-    "@radix-ui/react-separator": "^1.1.8",
-    "@radix-ui/react-slot": "^1.2.4",
-    "@tanstack/react-virtual": "^3.13.23",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "katex": "^0.19.1",
-    "lucide-react": "^1.7.0",
-    "motion": "^12.38.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "react-markdown": "^10.1.0",
-    "react-syntax-highlighter": "^16.1.1",
-    "rehype-katex": "^7.0.1",
-    "remark-gfm": "^4.0.1",
-    "remark-math": "^6.0.0",
-    "tailwind-merge": "^3.5.0",
-    "zustand": "^5.0.12"
+    "check:plugin-design": "node scripts/sync-plugin-design.mjs --check",
+    "check:agent-sdk": "node scripts/check-agent-sdk.mjs",
+    "package:agent-sdk": "node scripts/package-agent-sdk.mjs"
   },
   "devDependencies": {
-    "@types/react": "^19.1.8",
-    "@types/react-dom": "^19.1.6",
-    "@types/react-syntax-highlighter": "^15.5.13",
-    "@vitejs/plugin-react": "^4.6.0",
-    "@tailwindcss/vite": "^4.2.2",
-    "electron": "^45.2.1",
-    "electron-builder": "^26.18.0",
-    "electron-vite": "^3.1.0",
-    "tailwindcss": "^4.2.2",
-    "typescript": "~5.8.3",
-    "vite": "^6.4.5",
-    "vitest": "^5.0.5"
-  },
-  "overrides": {
-    "katex": "$katex",
-    "minimatch@>=7 <11": "^11.0.1"
-  },
-  "build": {
-    "appId": "com.jinxingjx.daily",
-    "productName": "Daily",
-    "copyright": "Copyright © 2026 JinXingJX",
-    "asar": true,
-    "directories": {
-      "output": "release",
-      "buildResources": "build/icons"
-    },
-    "files": [
-      "out/**/*",
-      "package.json"
-    ],
-    "mac": {
-      "category": "public.app-category.developer-tools",
-      "icon": "build/icons/icon.icns",
-      "identity": null,
-      "target": [
-        {
-          "target": "zip",
-          "arch": [
-            "arm64"
-          ]
-        }
-      ],
-      "extraResources": [
-        {
-          "from": "target/release/daily-app-server",
-          "to": "bin/daily-app-server"
-        }
-      ]
-    },
-    "artifactName": "${productName}-${version}-${arch}.${ext}",
-    "win": {
-      "icon": "build/icons/icon.ico",
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "extraResources": [
-        {
-          "from": "target/release/daily-app-server.exe",
-          "to": "bin/daily-app-server.exe"
-        }
-      ]
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true
-    }
+    "typescript": "~5.8.3"
   }
 }

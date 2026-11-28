@@ -1,6 +1,6 @@
 use crate::agent::types::{
-    AgentAppConfig, AgentTurnView, AppSnapshot, ChatSessionState, ChatSessionView, RuntimeView,
-    WorkspaceNode, WorkspaceView,
+    AgentAppConfig, AgentTurnView, AppSnapshot, ChatSessionState, ChatSessionView, LocalProject,
+    RuntimeView, WorkspaceNode, WorkspaceView,
 };
 use crate::agent::AgentConfig;
 use crate::model::ModelConfig;
@@ -43,9 +43,12 @@ pub(crate) const INTRO_MEMORY: &str =
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) revision: u64,
+    pub(crate) session_revisions: std::collections::HashMap<u64, u64>,
     pub root_id: u64,
     pub active_session_id: Option<u64>,
     pub nodes: Vec<WorkspaceNode>,
+    pub projects: Vec<LocalProject>,
     /// Copy-on-write so cloning the state for rollback is cheap and unchanged
     /// sessions can be detected by pointer identity when persisting.
     pub sessions: Vec<Arc<ChatSessionState>>,
@@ -62,6 +65,7 @@ pub struct AppState {
     pub(crate) next_node_id: u64,
     pub(crate) next_session_id: u64,
     pub(crate) next_agent_app_id: u64,
+    pub(crate) next_project_id: u64,
     pub(crate) persisted_sessions: PersistedSessions,
 }
 
@@ -84,28 +88,94 @@ pub(crate) fn validate_name(value: &str, label: &str) -> Result<(), String> {
 }
 
 impl AppState {
+    pub(crate) fn advance_revision(&mut self) -> u64 {
+        self.revision += 1;
+        self.revision
+    }
+
+    pub(crate) fn changed_snapshot(&mut self, sessions: &[u64], scoped: bool) -> AppSnapshot {
+        self.advance_revision();
+        for &id in sessions {
+            if self.session(id).is_some() {
+                self.session_revisions.insert(id, self.revision);
+            } else {
+                self.session_revisions.remove(&id);
+            }
+        }
+        self.snapshot_for(!scoped)
+    }
+
+    pub(crate) fn stamp_delta(
+        &mut self,
+        mut delta: crate::agent::TurnDelta,
+    ) -> crate::agent::TurnDelta {
+        delta.revision = self.advance_revision();
+        delta.previous_session_revision = self
+            .session_revisions
+            .insert(delta.session_id, self.revision)
+            .unwrap_or(0);
+        delta
+    }
+
     pub fn snapshot(&self) -> AppSnapshot {
+        self.snapshot_for(true)
+    }
+
+    pub(crate) fn snapshot_for(&self, include_session: bool) -> AppSnapshot {
+        let nodes = self
+            .nodes
+            .iter()
+            .cloned()
+            .map(|mut node| {
+                if let Some(session_id) = node.session_id {
+                    if let Some(session) = self.session(session_id) {
+                        node.updated_at = session.updated_at;
+                        node.last_turn_status = session.turns.last().map(|turn| turn.status);
+                    }
+                }
+                node
+            })
+            .collect();
         AppSnapshot {
+            revision: self.revision,
             workspace: WorkspaceView {
                 root_id: self.root_id,
                 active_session_id: self.active_session_id,
-                nodes: self.nodes.clone(),
+                nodes,
+                projects: self.projects.clone(),
             },
-            active_session: self.active_session().map(|session| ChatSessionView {
-                id: session.id,
-                title: session.title.clone(),
-                agent_app_id: session.agent_app_id,
-                messages: session.messages.clone(),
-                turns: session.turns.iter().map(AgentTurnView::from).collect(),
-                updated_at: session.updated_at,
-                has_running_turn: session.running_turn_id.is_some(),
-            }),
+            active_session: self
+                .active_session_id
+                .filter(|_| include_session)
+                .and_then(|id| self.session_view(id)),
             agent_apps: self.agent_apps.clone(),
             plugin_manifests: self.plugins.installed_manifests(),
             plugins: self.plugins.snapshot(),
             settings: self.settings.clone(),
             runtime: self.runtime_view(),
         }
+    }
+
+    pub(crate) fn session_view(&self, session_id: u64) -> Option<ChatSessionView> {
+        self.session(session_id)
+            .filter(|session| session.worker_binding.is_none())
+            .map(|session| ChatSessionView {
+                id: session.id,
+                title: session.title.clone(),
+                agent_app_id: session.agent_app_id,
+                harness_id: session.harness_id.clone(),
+                auth_config_id: session.auth_config_id.clone(),
+                model: session.model.clone(),
+                thought_level: session.thought_level.clone(),
+                permission_mode: session.permission_mode,
+                project_id: session.project_id.clone(),
+                checkout_id: session.checkout_id.clone(),
+                plugin_id: session.plugin_id.clone(),
+                messages: session.messages.clone(),
+                turns: session.turns.iter().map(AgentTurnView::from).collect(),
+                updated_at: session.updated_at,
+                has_running_turn: session.running_turn_id.is_some(),
+            })
     }
 
     pub fn runtime_view(&self) -> RuntimeView {
@@ -139,7 +209,11 @@ impl AppState {
         if self.is_session_running(session_id) {
             return Err("This session is already running a turn. Wait for it or stop it.".into());
         }
-        if self.running_session_ids().len() >= crate::limits::MAX_CONCURRENT_TURNS {
+        let is_worker = |session: &ChatSessionState| session.worker_binding.is_some();
+        let worker = self.session(session_id).is_some_and(is_worker);
+        if self.sessions.iter().filter(|session| {
+            session.running_turn_id.is_some() && is_worker(session) == worker
+        }).count() >= crate::limits::MAX_CONCURRENT_TURNS {
             return Err(format!(
                 "At most {} sessions can run at once. Wait for one to finish.",
                 crate::limits::MAX_CONCURRENT_TURNS

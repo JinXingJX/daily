@@ -1,7 +1,7 @@
 # Durable plugin tasks
 
 Task execution belongs to a workspace, not to a page. The Rust sidecar owns a
-SQLite database (`.daily/tasks.sqlite3`); plugin handlers start from `activate(host)` in the app renderer. Switching views does not stop the plugin.
+SQLite database (`.daily/tasks.sqlite3`). The native extension dispatcher claims declared task kinds in the sidecar independently of GPUI views.
 
 ## Contract
 
@@ -37,7 +37,7 @@ transaction. An expired lease or runtime restart marks a running attempt
 
 ## Lifecycle
 
-Each workspace has one renderer. Plugins start task handlers from activation, independently of view mounting and route visibility. Switching views retains the UI and leaves tasks running. Reloading or crashing the renderer stops its handlers; unfinished leases expire as `interrupted`. On reopening, the user can explicitly continue from the saved checkpoint. Journaled sidecar operations retain their results without replaying completed external calls. Closing a workspace or quitting ends its processes; durable tasks remain for the next launch.
+The native extension runner lives in the sidecar. Closing a workspace window releases its subscriptions while the application holds the workspace process. Application shutdown ends execution and preserves task data. After an interruption, a user can continue the attempt from its saved checkpoint. Journaled operations keep their results so a completed external call can be reused.
 
 Task snapshots are separate from view preferences (draft text, selected tab,
 scroll position). Keeping a view alive is optional and never required for task
@@ -51,31 +51,26 @@ The generic multi-agent engine has a separate `CheckpointStore` contract. Daily 
 
 ## Verification
 
-Run the normal workspace/renderer/Electron tests and production builds. The
-optional macOS Electron scenario also needs the sibling Writer plugin and the
-Postman CLI. It creates a temporary workspace and profile and uses a dummy
-credential only against a local stand-in:
+Run the backend and native extension tests from the repository root.
 
 ```sh
-npm run backend:build
-npm run build
-postman simulation run postman/simulations/task-runtime/task-runtime.sim.yaml --port 4968 --no-history --output ndjson
+npm run test:rust
+npm run test:gpui
 ```
 
-In another terminal, run `npm run test:task-runtime`. It switches away from a running Writer task, verifies retained view state and completion, reloads the app renderer, then continues an interrupted attempt from its checkpoint after its lease expires. The scenario checks that recovery adds no duplicate model calls or conversation messages and writes a task-center screenshot and Electron log to a temporary directory. `DAILY_TASK_QA_MODEL_URL` overrides the stand-in's base URL. This exercises the app against the local stand-in, not a real provider.
+The runtime suite exercises restart recovery, lease expiry, operation replay, and native components completing tasks independently of a view.
 
-### Router verification
+### Live ACP
 
-Build the sidecar and renderer, then run `npm run test:worker-router`. This
-opens an isolated Electron workspace with a local model fixture. It checks
-plugin activation and discovery, background delegation, result delivery to
-the originating chat and two-way conversation continuity.
+Build the sidecar with `npm run backend:build`. Run
+`node scripts/test-acp-live.mjs --live` with the Claude and Codex ACP adapters
+and an ACP-capable `agy` on PATH. Existing CLI sign-ins are used. Set
+`DAILY_QA_CLAUDE`, `DAILY_QA_CODEX` and `DAILY_QA_AGY` to test specific
+executable paths.
 
-
-### Native plugin tools
-
-After building the sidecar, renderer and four sibling plugins, run
-`npm run test:plugin-capabilities`. The Electron fixture uses a temporary
-workspace and a loopback model. It covers journal creation and result
-navigation, Writer child scope and approval, and saved short-drama and market
-timeline results.
+The fixture uses a temporary Daily workspace and a synthetic plugin. It
+checks Claude → Codex → Antigravity → Claude in three Router/Worker pairs.
+Each pair must stream model output, use MCP to delegate and load a Skill,
+save one artifact with approval, and continue the same Worker session.
+`--pair=claude-acp` selects one Router and `--restart-at-approval` verifies
+the persisted approval against a fresh sidecar.

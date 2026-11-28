@@ -1,4 +1,6 @@
-# Plugin development
+# TypeScript plugin SDK reference
+
+GPUI loads [native Wasm extensions](../packages/native-plugin-sdk). This document preserves the TypeScript SDK reference for older plugin repositories. Its module loading and Shadow DOM sections describe the older host.
 
 A Daily plugin is a folder with a manifest at `.daily-plugin/plugin.json` and an ES module. The host imports one instance per plugin into its renderer, calls `activate(host)` once, and mounts views into Shadow DOM roots. Plugins use [`@daily/plugin-sdk`](../packages/plugin-sdk).
 
@@ -254,7 +256,34 @@ Tool schemas support basic value types, object properties, required keys, boolea
 
 Declare template metadata and instructions in `contributes.prompts`. A template has `id`, `title`, `summary`, `tags` and `body`. Daily lists enabled plugin templates alongside personal templates. Tool access is governed by the host's active bindings.
 
-Use `context.openConversation(target)` from a view to open the main conversation for that object. Read `context.target` and subscribe to `context.onTargetChange` to open an object linked from a result.
+### Workbench bar and Copilot dock
+
+Daily draws one frame around every plugin view (Paperweight v2: the host owns navigation chrome, the plugin owns its canvas). Do not draw your own top bar, save indicator or "chat with the assistant" button:
+
+- `context.setHeader({ breadcrumb, tabs, activeTab, onTab, status, primary })` describes the workbench bar above the view: where the user is (outermost first), up to four view tabs, a `saved` / `saving` / `error` status and the view's single primary action. Callbacks run in your code. Call it again whenever any of these change; `null` falls back to the view title.
+- `context.setSelection(target, label?)` reports the object the user is working on. The Copilot dock (⌘I or the bar's Copilot key) follows it: it shows that object's conversation, and the first message starts one. Pass `null` when nothing is selected.
+- Leave ⌘I to Daily; it toggles the Copilot dock in every plugin.
+
+Both methods are optional on the context, so check for them before calling when supporting older hosts.
+
+Use `context.openConversation(target, message?)` from a view to open the plugin agent in the Copilot dock while the workbench stays visible. Pass a message to start a named action immediately. Daily reuses the conversation for the same plugin, object and source conversation. Read `context.target` and subscribe to `context.onTargetChange` to open an object linked from a result.
+
+### Plugin Workers
+
+Declare business tools in `contributes.tools` and bind their implementations
+with `registerTools()` in activation. Daily makes the tools available to the
+plugin's Worker in both Native and ACP sessions. A plugin can publish Skills
+with `contributes.skills`, using `id`, `name`, `description` and a relative
+`path` to a bounded `SKILL.md` file or its containing directory. Existing
+prompt templates also appear in the Worker's Skill catalog.
+
+The workspace Router discovers the Worker under role `agent`. It provides an
+assignment and can attach a plugin object reference. The right panel hosts the
+transcript, clarification, approval and result links for Router assignments and
+view actions. Register durable operations and edits as tools and describe the
+workflow in a Skill. Keep short, non-interactive transforms in bounded hooks
+or background task handlers. Lifecycle hooks run a single model round without
+tools or an independent transcript.
 
 ### Legacy worker conversations
 

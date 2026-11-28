@@ -1,39 +1,40 @@
-# Codex and Antigravity adapters (unofficial)
+# Agent Harnesses (Native + ACP) & Providers
 
-> **Disclaimer.** These adapters are unofficial. They are not affiliated with, endorsed by, or supported by OpenAI or Google. Using a consumer subscription through a third-party client may violate the provider's terms of service and could put your account at risk. The services can change at any time and break these adapters without notice. You use them at your own risk. If you need a supported setup, use an API key provider instead.
+Daily uses a unified **Agent Harness** architecture so every Agent can run either on Daily's built-in in-process runtime or through an external ACP (Agent Client Protocol) CLI, while sharing the exact same workspace plugins, approval gates, and UI cards.
 
-Both adapters are optional. Daily works with API keys alone (see [settings.md](settings.md)).
+## Agent Harnesses
 
-## Codex
+Configure harnesses in **Settings → Harnesses & providers**:
 
-The Codex adapter reuses the sign-in of the official [Codex CLI](https://github.com/openai/codex).
+| Harness | Kind | Default Command | Plugin Bridge |
+| --- | --- | --- | --- |
+| **Daily Native** | `daily_native` | Built-in (`daily-agent-core`) | Direct in-process plugin tools & workers |
+| **Antigravity (ACP)** | `antigravity_acp` | `agy acp` | Daily Local MCP Server + `.daily/generated-skills/` (`SKILL.md`) |
+| **Claude Code (ACP)** | `claude_acp` | `claude-agent-acp` | Daily Local MCP Server + `.daily/generated-skills/` (`SKILL.md`) |
+| **Codex (ACP)** | `codex_acp` | `codex-acp` | Daily Local MCP Server + `.daily/generated-skills/` (`SKILL.md`) |
+| **Custom ACP** | `custom_acp` | User-specified executable & args | Daily Local MCP Server + `.daily/generated-skills/` (`SKILL.md`) |
 
-- **Setup:** install the Codex CLI and sign in (`codex login`), or click **Sign in** in **Settings → Model providers → Codex**, which starts the CLI's login.
-- **Credentials:** Daily reads `auth.json` from the Codex folder (`~/.codex`, `CODEX_HOME`, or the folder set in the provider's `codexHome`) and refreshes tokens the way the CLI does. Tokens stay on your machine and are sent only to the configured Codex endpoint.
-- **Models:** with **Follow Codex models** on, the model list and default come from the CLI's `models_cache.json` and `config.toml`.
-- **Requests** identify the client as Codex CLI with a `Daily` suffix in the user agent.
-- **Troubleshooting:** connection errors usually come from the network, proxy, or TLS setup. Daily honors `HTTP_PROXY`/`HTTPS_PROXY` and extra CAs from `CODEX_CA_CERTIFICATE` or `SSL_CERT_FILE`.
+### Antigravity (ACP)
 
-## Antigravity
+Daily invokes Antigravity directly via the official ACP interface (`agy acp`, requires `agy >= 1.5.0`) instead of reverse-proxying private endpoints or requiring `DAILY_ANTIGRAVITY_CLIENT_SECRET`:
 
-The Antigravity adapter reuses the sign-in of the official Antigravity 2.x desktop client on macOS.
+- **Setup:** ensure `agy` (`>= 1.5.0`) is installed and signed in, then click **Check & Sync Models** in **Settings → Harnesses & providers → Antigravity (ACP)**. Daily runs an ACP `initialize` / `session/new` probe to discover live models and thinking levels automatically.
+- **No private secret needed:** authentication and token refresh are managed by `agy` itself.
 
-- **Requirements:** macOS, Antigravity 2.x, a personal Google account, and the OAuth client secret of the Antigravity desktop app's Google registration in `DAILY_ANTIGRAVITY_CLIENT_SECRET`. Daily does not ship that secret; without it, sign-in works until the current access token expires and refreshing then fails with an explanatory error. `DAILY_ANTIGRAVITY_CLIENT_ID` overrides the client id if it ever changes. Workspace (enterprise) accounts and image inputs are not supported.
-- **Setup:** select the Antigravity provider, click **Sign in with Antigravity**, finish signing in to the official client, then click **Refresh** to load the model list and save.
-- **Credentials:** Daily reads the current account from the macOS Keychain entry the client creates (macOS may ask you to allow access). Refreshed tokens are kept only in the sidecar's memory; Daily never writes them to settings and never modifies the client's own credentials.
-- **Endpoint:** requests go only to the Antigravity gateway; the base URL cannot be changed.
-- **Client identity:** token refresh presents the Antigravity desktop app's OAuth client (with the secret you supply), and requests send an Antigravity-style user agent. This is how the adapter can use the official sign-in, and is the main reason it is unofficial.
-- **Live test** (requires a signed-in client):
+### How Plugins Work with ACP Harnesses
 
-  ```bash
-  cargo test -p daily-agent-providers --features login live_antigravity_catalog_and_models -- --ignored --nocapture
-  ```
+Existing Daily plugins require **zero code changes** to work with ACP harnesses:
 
-## Removing an adapter
+1. **Daily Local MCP Server.** Daily uses the transports the Agent advertises for its ACP protocol version. Loopback HTTP uses `Host` and `Origin` validation and a random bearer token scoped to one Daily turn. The stdio bridge uses the same bearer token. MCP over ACP requires a connection to the advertised Daily server. Daily revokes tool access when the turn finishes or stops.
+2. **Plugin tools.** Daily exposes tools from enabled plugins mounted to the selected Agent. Task lookup is limited to tasks linked to the current conversation and its mounted plugins. Plugin tool calls share Daily's SQLite task queue, approval cards, and workbench links.
+3. **Projected skills.** Daily writes mounted plugin prompts, plugin skill contributions, tool guides, and personal prompts to `<workspace>/.daily/generated-skills/<slug>/SKILL.md`. The ACP prompt includes references to projected files. A full workspace projection writes the index at `.daily/antigravity-skills.json`.
+4. **Permissions.** Daily delegates ACP permission prompts to its own gate when the request identifies the Daily server and a tool exposed to the current turn. In supervised and auto-accept-edits modes, Daily approves each plugin write, proposal, or workflow separately. MCP worker delegation is available in auto and full-access modes. Other ACP actions follow the Agent's permission setting.
 
-Delete its entry from `auth.configs` in `~/.daily/settings.json` (or use **Delete** in the UI for API providers). Each agent keeps its own provider binding; agents bound to a removed provider fall back to the default provider.
+## Model Providers (Daily Native & Plugin Tasks)
 
-## Code
+Model Providers configure LLM credentials for **Daily Native** agents and plugin background tasks (`model.invoke`, `agent.task.*`):
 
-- `crates/daily-agent-providers/src/codex/` — Responses protocol and optional Codex auth/catalog (`login` feature)
-- `crates/daily-agent-providers/src/antigravity/` — Keychain auth, catalog, and streaming (`login` feature)
+- **API Key providers:** Codex API (Responses), OpenAI compatible, Anthropic, and Gemini API.
+- **Codex Login (unofficial):** reuses local Codex CLI credentials (`~/.codex/auth.json`) and optional `models_cache.json` / `config.toml` model sync.
+
+> **Security:** Provider keys and external ACP harness commands are read only from user (`~/.daily/settings.json`) and local (`settings.local.json`) scopes; project-level `.daily/settings.json` definitions for `auth.configs` and `harnesses` are ignored so a cloned repository cannot redirect credentials or run arbitrary binaries.

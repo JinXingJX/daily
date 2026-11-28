@@ -7,8 +7,90 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 const TASK_KIND: &str = "daily.capability";
+static NEXT_MCP_CALL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+pub(crate) struct CapabilityToolSpec {
+    pub(crate) plugin_id: String,
+    pub(crate) plugin_name: String,
+    plugin_version: String,
+    pub(crate) mcp_name: String,
+    pub(crate) tool: PluginToolContribution,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum CapabilityDispatch {
+    WorkflowQueued { task_id: Option<String> },
+    AwaitCall { call_id: String },
+}
+
+pub(crate) fn sanitize_mcp_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "unknown".into()
+    } else {
+        out
+    }
+}
+
+pub(crate) fn mcp_tool_name(plugin_id: &str, tool_id: &str) -> String {
+    format!(
+        "daily__{}__{}",
+        sanitize_mcp_segment(plugin_id),
+        sanitize_mcp_segment(tool_id)
+    )
+}
+
+pub(crate) fn list_plugin_tools(
+    store: &AgentStore,
+    plugin_ids: &[String],
+    expected_object: Option<&ObjectRef>,
+) -> Vec<CapabilityToolSpec> {
+    let Ok(state) = store.state.lock() else {
+        return Vec::new();
+    };
+    let manifests = state.plugins.prompt_manifests(plugin_ids);
+    drop(state);
+
+    manifests
+        .into_iter()
+        .flat_map(|plugin| {
+            let owner = plugin.identifier.clone();
+            plugin
+                .contributes
+                .tools
+                .unwrap_or_default()
+                .into_iter()
+                .filter(move |tool| {
+                    tool.target_kind
+                        .as_ref()
+                        .zip(expected_object)
+                        .is_none_or(|(kind, object)| {
+                            kind == &object.kind && owner == object.plugin_id
+                        })
+                })
+                .map(move |tool| CapabilityToolSpec {
+                    mcp_name: mcp_tool_name(&plugin.identifier, &tool.id),
+                    plugin_id: plugin.identifier.clone(),
+                    plugin_name: plugin.name.clone(),
+                    plugin_version: plugin.version.clone(),
+                    tool,
+                })
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -62,7 +144,43 @@ pub(crate) fn validate_manifest(contributes: &PluginContributions) -> Result<(),
         }
         crate::prompts::validate_plugin_prompt(prompt)?;
     }
+    if contributes.skills().len() > 32 {
+        return Err("A plugin can declare up to 32 skills.".into());
+    }
+    ids.clear();
+    for skill in contributes.skills() {
+        if !ids.insert(&skill.id)
+            || !valid_id(&skill.id)
+            || skill.name.trim().is_empty()
+            || skill.name.len() > 128
+            || skill.description.trim().is_empty()
+            || skill.description.len() > 1024
+            || !safe_relative_skill_path(&skill.path)
+        {
+            return Err(format!("Invalid plugin skill '{}'.", skill.id));
+        }
+    }
     Ok(())
+}
+
+fn safe_relative_skill_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.contains('\0') {
+        return false;
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return false;
+    }
+    let mut has_normal = false;
+    for component in rel.components() {
+        match component {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    has_normal
 }
 
 fn supported_schema(schema: &Value) -> bool {
@@ -238,18 +356,13 @@ fn queue_call(
     turn: u64,
     id: &str,
     call: &Call,
-    delegated: bool,
+    require_approval: bool,
 ) -> Result<Value, String> {
     store.tasks.transaction(|db| {
-        let target = json!(call.target).to_string();
-        let needs_grant = delegated && call.tool.effect != PluginToolEffect::Read;
-        let granted = !needs_grant || db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM capability_grants WHERE session=? AND turn=? AND owner=? AND tool=? AND target=?)",
-            params![session as i64, turn as i64, owner, call.tool.id, target], |r| r.get::<_, bool>(0),
-        ).map_err(err)?;
+        let needs_approval = require_approval && call.tool.effect != PluginToolEffect::Read;
         let payload = json!(call).to_string();
         db.execute("INSERT OR IGNORE INTO capability_calls(id,session,turn,owner,payload,status) VALUES(?,?,?,?,?,?)",
-            params![id, session as i64, turn as i64, owner, payload, if granted { "new" } else { "approval" }]).map_err(err)?;
+            params![id, session as i64, turn as i64, owner, payload, if needs_approval { "approval" } else { "new" }]).map_err(err)?;
         let (stored, status, task) = db.query_row(
             "SELECT payload,status,task FROM capability_calls WHERE id=?", [id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
@@ -260,120 +373,151 @@ fn queue_call(
     })
 }
 
-pub(crate) fn tools(app: &RuntimeContext, session: u64, turn: u64) -> Vec<AgentTool> {
-    let store = app.state();
-    let emit = app.emit_event.clone();
-    let Ok(state) = store.state.lock() else {
-        return Vec::new();
-    };
-    let manifests = state.plugins.installed_manifests();
-    drop(state);
-    manifests
+struct CallScope<'a> {
+    session_id: u64,
+    turn_id: u64,
+    expected_object: Option<&'a ObjectRef>,
+    delegated_objects: Option<&'a [Value]>,
+    require_approval: bool,
+}
+
+impl CapabilityToolSpec {
+    fn dispatch(
+        &self,
+        app: &RuntimeContext,
+        scope: CallScope<'_>,
+        key: &str,
+        provider_call: String,
+        input: Value,
+    ) -> Result<CapabilityDispatch, String> {
+        let store = &app.store;
+        let tool = &self.tool;
+        let owner = &self.plugin_id;
+        if !is_turn_running(store, scope.session_id, scope.turn_id) {
+            return Err("This tool's turn has ended.".into());
+        }
+        validate_input(&tool.input_schema, &input, "input")?;
+        if input.to_string().len() > 256 * 1024 {
+            return Err("Tool arguments are too large.".into());
+        }
+        let target = if let Some(kind) = &tool.target_kind {
+            let target: ObjectRef = serde_json::from_value(input["target"].clone()).map_err(err)?;
+            if target.kind != *kind
+                || target.plugin_id != *owner
+                || target.id.trim().is_empty()
+                || target.id.len() > 256
+            {
+                return Err("Tool target is invalid for this plugin.".into());
+            }
+            Some(target)
+        } else {
+            None
+        };
+        if let Some(objects) = scope.delegated_objects {
+            if !tool.delegatable || !objects.contains(&json!(target)) {
+                return Err("This object is outside the delegated tool scope.".into());
+            }
+        }
+        if target
+            .as_ref()
+            .zip(scope.expected_object)
+            .is_some_and(|(target, expected)| target != expected)
+        {
+            return Err("This object is outside the Worker's assigned scope.".into());
+        }
+        let call = Call {
+            tool: tool.clone(),
+            plugin_version: self.plugin_version.clone(),
+            provider_call,
+            input,
+            target,
+        };
+        validate_destination(store, owner, &call)?;
+        let available = store
+            .capability_handlers
+            .lock()
+            .map_err(err)?
+            .get(owner)
+            .is_some_and(|(_, ids)| ids.contains(&tool.id));
+        if !available {
+            return Err("The plugin tool is still loading or unavailable.".into());
+        }
+        let task = queue_call(
+            store,
+            owner,
+            scope.session_id,
+            scope.turn_id,
+            key,
+            &call,
+            scope.require_approval || scope.delegated_objects.is_some(),
+        )?;
+        let _ = app.emit(
+            "capabilities://changed",
+            json!({"sessionId": scope.session_id}),
+        );
+        if tool.effect == PluginToolEffect::Workflow && task["status"] != "approval" {
+            mark_delivered(store, key)?;
+            return Ok(CapabilityDispatch::WorkflowQueued {
+                task_id: task["id"].as_str().map(str::to_owned),
+            });
+        }
+        Ok(CapabilityDispatch::AwaitCall {
+            call_id: key.to_owned(),
+        })
+    }
+}
+
+pub(crate) fn tools(
+    app: &RuntimeContext,
+    session_id: u64,
+    turn_id: u64,
+    plugin_ids: &[String],
+    require_approval: bool,
+    expected_object: Option<&ObjectRef>,
+) -> Vec<AgentTool> {
+    list_plugin_tools(&app.store, plugin_ids, expected_object)
         .into_iter()
-        .filter(|p| p.enabled)
-        .flat_map(|plugin| {
-            let store = store.clone();
-            let emit = emit.clone();
-            plugin
-                .contributes
-                .tools
-                .unwrap_or_default()
-                .into_iter()
-                .map(move |tool| {
-                    let store = store.clone();
-                    let emit = emit.clone();
-                    let owner = plugin.identifier.clone();
-                    let version = plugin.version.clone();
-                    let id = format!("plugin.{}.{}", owner, tool.id);
-                    let delegated = tool.delegatable;
-                    let title = tool.title.clone();
-                    let description = format!("{} ({})", tool.description, plugin.name);
-                    let schema = tool.input_schema.clone();
-                    let bound = AgentTool::new_with_execution(
-                        id,
-                        title,
-                        description,
-                        schema,
-                        move |invocation| {
-                            validate_input(&tool.input_schema, &invocation.input, "input")?;
-                            if invocation.input.to_string().len() > 256 * 1024 {
-                                return Err("Tool arguments are too large.".into());
-                            }
-                            let target = if let Some(kind) = &tool.target_kind {
-                                let target: ObjectRef =
-                                    serde_json::from_value(invocation.input["target"].clone())
-                                        .map_err(err)?;
-                                if target.kind != *kind
-                                    || target.plugin_id != owner
-                                    || target.id.trim().is_empty()
-                                    || target.id.len() > 256
-                                {
-                                    return Err("Tool target is invalid for this plugin.".into());
-                                }
-                                Some(target)
-                            } else {
-                                None
-                            };
-                            if let Some(scope) = &invocation.delegated_scope {
-                                if !tool.delegatable || !scope.contains(&json!(target)) {
-                                    return Err(
-                                        "This object is outside the delegated tool scope.".into()
-                                    );
-                                }
-                            }
-                            let record = invocation
-                                .invocation
-                                .ok_or("Tool call identity is unavailable.")?;
-                            let key = call_key(&record.run_id, record.ply, record.index);
-                            let call = Call {
-                                tool: tool.clone(),
-                                plugin_version: version.clone(),
-                                provider_call: record.call_id,
-                                input: invocation.input,
-                                target,
-                            };
-                            validate_destination(&store, &owner, &call)?;
-                            let available = store
-                                .capability_handlers
-                                .lock()
-                                .map_err(err)?
-                                .get(&owner)
-                                .is_some_and(|(_, ids)| ids.contains(&tool.id));
-                            if !available {
-                                return Err(
-                                    "The plugin tool is still loading or unavailable.".into()
-                                );
-                            }
-                            let task = queue_call(
-                                &store,
-                                &owner,
-                                session,
-                                turn,
-                                &key,
-                                &call,
-                                invocation.delegated_scope.is_some(),
-                            )?;
-                            let _ = emit("capabilities://changed", json!({"sessionId":session}));
-                            if tool.effect == PluginToolEffect::Workflow {
-                                return Ok(AgentToolExecution::Completed(AgentToolResult::new(
-                                    json!({"status":"queued","taskId":task["id"]}).to_string(),
-                                )));
-                            }
-                            Ok(AgentToolExecution::Pending(
-                                AgentAsyncToolPending::with_metadata(
-                                    tool.title.clone(),
-                                    json!({"capabilityCall":key}),
-                                ),
-                            ))
-                        },
-                    );
-                    if delegated {
-                        bound.with_delegated_object_scope()
-                    } else {
-                        bound.parent_only()
+        .map(|spec| {
+            let app = app.clone();
+            let expected_object = expected_object.cloned();
+            let delegated = spec.tool.delegatable;
+            let bound = AgentTool::new_with_execution(
+                format!("plugin.{}.{}", spec.plugin_id, spec.tool.id),
+                spec.tool.title.clone(),
+                format!("{} ({})", spec.tool.description, spec.plugin_name),
+                spec.tool.input_schema.clone(),
+                move |invocation| {
+                    let record = invocation
+                        .invocation
+                        .ok_or("Tool call identity is unavailable.")?;
+                    let key = call_key(&record.run_id, record.ply, record.index);
+                    let scope = CallScope {
+                        session_id,
+                        turn_id,
+                        expected_object: expected_object.as_ref(),
+                        delegated_objects: invocation.delegated_scope.as_deref(),
+                        require_approval,
+                    };
+                    match spec.dispatch(&app, scope, &key, record.call_id, invocation.input)? {
+                        CapabilityDispatch::WorkflowQueued { task_id } => {
+                            Ok(AgentToolExecution::Completed(AgentToolResult::new(
+                                json!({"status":"queued","taskId":task_id}).to_string(),
+                            )))
+                        }
+                        CapabilityDispatch::AwaitCall { call_id } => Ok(
+                            AgentToolExecution::Pending(AgentAsyncToolPending::with_metadata(
+                                spec.tool.title.clone(),
+                                json!({"capabilityCall":call_id}),
+                            )),
+                        ),
                     }
-                })
-                .collect::<Vec<_>>()
+                },
+            );
+            if delegated {
+                bound.with_delegated_object_scope()
+            } else {
+                bound.parent_only()
+            }
         })
         .collect()
 }
@@ -400,15 +544,18 @@ pub(crate) fn runs(store: &AgentStore, input: Value) -> Result<Value, String> {
         .collect::<std::collections::BTreeMap<_, _>>();
     store.tasks.transaction(|db| {
         let mut query = db.prepare(
-            "SELECT c.id,c.turn,c.owner,c.payload,c.status,t.summary FROM capability_calls c
-             LEFT JOIN tasks t ON c.task=t.id WHERE c.session=? AND json_extract(c.payload,'$.tool.effect')!='read'
+            "SELECT c.id,CASE WHEN c.session=?1 THEN c.turn ELSE COALESCE(m.origin_turn,0) END,c.owner,c.payload,c.status,t.summary,c.session!=?1 FROM capability_calls c
+             LEFT JOIN tasks t ON c.task=t.id
+             LEFT JOIN worker_agent_turns a ON a.session=c.session AND a.turn=c.turn
+             LEFT JOIN worker_messages m ON m.rowid=a.message
+             WHERE (c.session=?1 OR m.parent=?1) AND json_extract(c.payload,'$.tool.effect')!='read'
              ORDER BY c.rowid DESC LIMIT 100")
             .map_err(err)?;
         let records = query.query_map([session as i64], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,
-            r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?))).map_err(err)?;
+            r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,bool>(6)?))).map_err(err)?;
         let mut cards = Vec::new();
         for record in records {
-            let (id, turn_id, owner, payload, status, task) = record.map_err(err)?;
+            let (id, turn_id, owner, payload, status, task, delegated) = record.map_err(err)?;
             let call = decode_call(&payload)?;
             let task: Value = task.as_deref().map(serde_json::from_str).transpose().map_err(err)?.unwrap_or_default();
             let workbench = if call.tool.effect == PluginToolEffect::Workflow && task["artifact"].is_null() {
@@ -416,7 +563,14 @@ pub(crate) fn runs(store: &AgentStore, input: Value) -> Result<Value, String> {
                     "viewId":view, "target":{"kind":object.kind,"id":object.id}, "title":call.tool.title
                 }))
             } else { None };
+            let workflow_input = if status == "approval" && call.tool.effect == PluginToolEffect::Workflow {
+                call.input.as_object().cloned().map(|mut fields| {
+                    fields.remove("target");
+                    fields
+                }).filter(|fields| !fields.is_empty())
+            } else { None };
             cards.push(json!({"id":id,"turnId":turn_id,"pluginId":owner,"title":call.tool.title,"target":call.target,
+                "delegated":delegated,"workflowInput":workflow_input,
                 "status":task["status"].as_str().unwrap_or(&status),"taskId":task["id"],"artifact":task["artifact"],
                 "progress":task["progress"],"result":task["result"],"error":task["error"],"workbench":workbench}));
         }
@@ -424,12 +578,32 @@ pub(crate) fn runs(store: &AgentStore, input: Value) -> Result<Value, String> {
     }).map(|cards| json!({"runs":cards,"object":last_object(store, session)}))
 }
 
+pub(crate) fn cancel_worker_calls(store: &AgentStore, session: u64) -> Result<(), String> {
+    store.tasks.transaction(|db| {
+        db.execute("UPDATE worker_questions SET delivered=1 WHERE session=? AND delivered=0",
+            [session as i64]).map_err(err)?;
+        db.execute(
+            "UPDATE capability_calls SET status='denied',delivered=1 WHERE session=? AND status='approval'",
+            [session as i64],
+        ).map_err(err)?;
+        let mut query = db.prepare(
+            "SELECT owner,task FROM capability_calls WHERE session=? AND task IS NOT NULL AND delivered=0"
+        ).map_err(err)?;
+        let tasks = query.query_map([session as i64], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?)))
+            .map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        for (owner, task) in tasks {
+            handle_rpc(db, &owner, "tasks.cancel", json!({"taskId":task}))?;
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String> {
     let id = input["id"].as_str().ok_or("Select a tool request.")?;
     let accept = input["allow"]
         .as_bool()
         .ok_or("Choose whether to authorize the tool.")?;
-    let (session, turn, owner, payload, status) = app.store.tasks.transaction(|db| {
+    let (session, turn, owner, payload, status) = app.store.tasks.query(|db| {
         db.query_row(
             "SELECT session,turn,owner,payload,status FROM capability_calls WHERE id=?",
             [id],
@@ -445,41 +619,64 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
         )
         .map_err(err)
     })?;
-    if status != "approval" || !awaiting(&app.store, session as u64, turn as u64, id) {
-        return Err("This tool is no longer waiting for approval.".into());
+    let inactive = || "This tool is no longer waiting for approval.".to_string();
+    if status != "approval" {
+        return Err(inactive());
     }
-    let call = decode_call(&payload)?;
-    if accept {
-        validate_destination(&app.store, &owner, &call)?;
-    }
-    app.store.tasks.transaction(|db| {
-        let status = if accept { "new" } else { "denied" };
-        if db
-            .execute(
-                "UPDATE capability_calls SET status=? WHERE id=? AND status='approval'",
-                params![status, id],
-            )
-            .map_err(err)?
-            != 1
-        {
-            return Err("The tool authorization was already handled.".into());
-        }
+    let apply_decision = || {
+        let call = decode_call(&payload)?;
         if accept {
-            db.execute(
-                "INSERT OR IGNORE INTO capability_grants VALUES(?,?,?,?,?)",
-                params![
-                    session,
-                    turn,
-                    owner,
-                    call.tool.id,
-                    json!(call.target).to_string()
-                ],
-            )
-            .map_err(err)?;
-            enqueue(db, id, &owner, &call)?;
+            validate_destination(&app.store, &owner, &call)?;
         }
-        Ok(Value::Null)
-    })
+        app.store.tasks.transaction(|db| {
+            let status = if accept { "new" } else { "denied" };
+            if db
+                .execute(
+                    "UPDATE capability_calls SET status=? WHERE id=? AND status='approval'",
+                    params![status, id],
+                )
+                .map_err(err)?
+                != 1
+            {
+                return Err("The tool authorization was already handled.".into());
+            }
+            if accept {
+                enqueue(db, id, &owner, &call)?;
+            }
+            Ok(Value::Null)
+        })
+    };
+    let out = if id.starts_with("mcp-worker-") {
+        if !worker_call_is_active(&app.store, session, turn)? {
+            return Err(inactive());
+        }
+        apply_decision()?
+    } else if id.starts_with("mcp-") {
+        app.store
+            .mcp
+            .admit_turn(session as u64, turn as u64, || {
+                if !is_turn_running(&app.store, session as u64, turn as u64) {
+                    return Err(inactive());
+                }
+                apply_decision()
+            })
+            .ok_or_else(inactive)??
+    } else if awaiting(&app.store, session as u64, turn as u64, id) {
+        apply_decision()?
+    } else {
+        return Err(inactive());
+    };
+    let _ = app.emit("capabilities://changed", json!({"sessionId": session}));
+    Ok(out)
+}
+
+fn worker_call_is_active(store: &AgentStore, session: i64, turn: i64) -> Result<bool, String> {
+    store.tasks.query(|db| db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_agent_turns a JOIN worker_messages m ON m.rowid=a.message
+         JOIN tasks t ON t.id=m.task WHERE a.session=? AND a.turn=?
+         AND json_extract(t.summary,'$.status') IN ('running','waiting_input','interrupted'))",
+        params![session, turn], |row| row.get(0),
+    ).map_err(err))
 }
 
 pub(crate) fn respond(app: &RuntimeContext, input: Value) -> Result<Value, String> {
@@ -488,12 +685,12 @@ pub(crate) fn respond(app: &RuntimeContext, input: Value) -> Result<Value, Strin
         .as_str()
         .filter(|text| !text.trim().is_empty() && text.len() <= 64 * 1024)
         .ok_or("Enter a reply.")?;
-    app.store.tasks.transaction(|db| {
-        let (owner, task): (String, String) = db
+    let (session, result) = app.store.tasks.transaction(|db| {
+        let (session, owner, task): (i64, String, String) = db
             .query_row(
-                "SELECT owner,task FROM capability_calls WHERE id=?",
+                "SELECT session,owner,task FROM capability_calls WHERE id=?",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(err)?;
         let current = handle_rpc(db, &owner, "tasks.get", json!({"taskId":task}))?;
@@ -505,12 +702,26 @@ pub(crate) fn respond(app: &RuntimeContext, input: Value) -> Result<Value, Strin
                 "Open the plugin workbench to provide the required files or settings.".into(),
             );
         }
-        handle_rpc(
+        let resumed = handle_rpc(
             db,
             &owner,
             "tasks.resume",
             json!({"taskId":task,"input":{"result":message}}),
-        )
+        )?;
+        Ok((session, resumed))
+    })?;
+    let _ = app.emit("capabilities://changed", json!({"sessionId": session}));
+    Ok(result)
+}
+
+pub(crate) fn is_turn_running(store: &AgentStore, session: u64, turn: u64) -> bool {
+    store.state.lock().ok().is_some_and(|state| {
+        state.session(session).is_some_and(|s| {
+            s.running_turn_id == Some(turn)
+                && s.turns.iter().any(|t| {
+                    t.id == turn && matches!(t.status, TurnStatus::Queued | TurnStatus::Running)
+                })
+        })
     })
 }
 
@@ -529,11 +740,229 @@ fn awaiting(store: &AgentStore, session: u64, turn: u64, id: &str) -> bool {
     })
 }
 
+pub(crate) fn invoke_for_mcp(
+    app: &RuntimeContext,
+    tool: &CapabilityToolSpec,
+    input: Value,
+    scope: &crate::mcp::McpTurnScope,
+) -> Result<CapabilityDispatch, String> {
+    let session_id = scope.session_id;
+    let turn_id = scope.turn_id;
+    let key = if scope.worker {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::hash::DefaultHasher::new();
+        (&tool.plugin_id, tool.tool.id.as_str(), input.to_string()).hash(&mut hash);
+        format!("mcp-worker-{session_id}-{turn_id}-{}", hash.finish())
+    } else {
+        let seq = NEXT_MCP_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("mcp-{}-{seq}", crate::util::unique_stamp())
+    };
+    tool.dispatch(
+        app,
+        CallScope {
+            session_id,
+            turn_id,
+            expected_object: scope.expected_object(),
+            delegated_objects: None,
+            require_approval: scope.require_approval_for_writes,
+        },
+        &key,
+        key.clone(),
+        input,
+    )
+}
+
+pub(crate) async fn await_mcp_call_result(
+    app: &RuntimeContext,
+    session_id: u64,
+    call_id: &str,
+    scope: &crate::mcp::McpTurnScope,
+    mut cancelled: tokio::sync::watch::Receiver<bool>,
+) -> Result<Value, String> {
+    let store = &app.store;
+    let mut closed = scope.closed.subscribe();
+    let notify = store.tasks.notify_handle();
+    loop {
+        let task_notified = notify.notified();
+        tokio::pin!(task_notified);
+        task_notified.as_mut().enable();
+        if *closed.borrow() || *cancelled.borrow() {
+            if !call_id.starts_with("mcp-worker-") {
+                cancel_mcp_call(app, session_id, call_id)?;
+            }
+            return Err("Tool call cancelled.".into());
+        }
+
+        let row: Option<(String, String, String, Option<String>, String)> =
+            store.tasks.query(|db| {
+                db.query_row(
+                    "SELECT c.owner,c.payload,c.status,c.task,COALESCE(json_extract(t.summary,'$.status'),'')
+                     FROM capability_calls c LEFT JOIN tasks t ON c.task=t.id WHERE c.id=? AND c.session=?",
+                    params![call_id, session_id as i64],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(err)
+            })?;
+
+        let Some((owner, payload, status, task_id, task_status)) = row else {
+            return Err("Capability call record disappeared.".into());
+        };
+        let call = decode_call(&payload)?;
+
+        if scope.worker && (status == "approval" || task_status == "waiting_input") {
+            scope.deferred.send_if_modified(|slot| {
+                if slot.is_some() { return false; }
+                *slot = Some(crate::mcp::DeferredCall {
+                    id: call_id.to_owned(),
+                    title: call.tool.title.clone(),
+                    tool_id: mcp_tool_name(&owner,&call.tool.id),
+                    input: call.input.clone(),
+                    message: "Waiting for a plugin tool decision.".into(),
+                });
+                true
+            });
+        }
+
+        if status == "denied" {
+            let _ = mark_delivered(store, call_id);
+            let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+            return Err("The user declined plugin tool access.".into());
+        }
+
+        if let Err(error) = validate_destination(store, &owner, &call) {
+            if let Some(task) = &task_id {
+                let _ = store
+                    .tasks
+                    .rpc(&owner, "tasks.cancel", json!({"taskId": task}));
+            }
+            let _ = mark_delivered(store, call_id);
+            let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+            return Err(error);
+        }
+
+        if call.tool.effect == PluginToolEffect::Workflow
+            && status != "approval"
+            && task_id.is_some()
+        {
+            let _ = mark_delivered(store, call_id);
+            let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+            return Ok(json!({
+                "status": "queued",
+                "taskId": task_id,
+            }));
+        }
+
+        if matches!(
+            task_status.as_str(),
+            "completed" | "failed" | "cancelled" | "interrupted"
+        ) && !(task_status == "interrupted" && call.tool.effect != PluginToolEffect::Read)
+        {
+            let task = store
+                .tasks
+                .rpc(&owner, "tasks.get", json!({"taskId": task_id}))?;
+            let _ = mark_delivered(store, call_id);
+            let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+            if task_status == "completed" {
+                if task["result"].to_string().len() > crate::limits::MAX_ASYNC_TOOL_RESULT_BYTES {
+                    return Err("The tool result is too large. Request a smaller page.".into());
+                }
+                return Ok(task["result"].clone());
+            }
+            let error_text = task["error"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Plugin task ended with status '{task_status}'."));
+            return Err(error_text);
+        }
+
+        tokio::select! {
+            _ = closed.wait_for(|value| *value) => {}
+            _ = cancelled.wait_for(|value| *value) => {}
+            _ = task_notified => {}
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+    }
+}
+
+fn cancel_mcp_call(app: &RuntimeContext, session_id: u64, call_id: &str) -> Result<(), String> {
+    app.store.tasks.transaction(|db| {
+        let (owner, payload, task): (String, String, Option<String>) = db
+            .query_row(
+                "SELECT owner,payload,task FROM capability_calls WHERE id=? AND session=?",
+                params![call_id, session_id as i64],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(err)?;
+        if let Some(task) = task {
+            if decode_call(&payload)?.tool.effect != PluginToolEffect::Workflow {
+                handle_rpc(db, &owner, "tasks.cancel", json!({"taskId": task}))?;
+            }
+        }
+        db.execute(
+            "UPDATE capability_calls SET delivered=1,
+                status=CASE WHEN status='approval' THEN 'cancelled' ELSE status END WHERE id=?",
+            [call_id],
+        )
+        .map_err(err)?;
+        Ok(())
+    })?;
+    let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+    Ok(())
+}
+
+pub(crate) fn get_task_status(
+    store: &AgentStore,
+    session: u64,
+    allowed_plugins: &[String],
+    task_id: &str,
+) -> Result<Value, String> {
+    let mounted = store
+        .state
+        .lock()
+        .map_err(err)?
+        .plugins
+        .prompt_manifests(allowed_plugins);
+    store.tasks.transaction(|db| {
+        let owner: Option<String> = db
+            .query_row(
+                "SELECT t.plugin_id FROM tasks t WHERE t.id=?1 AND (
+                EXISTS(SELECT 1 FROM capability_calls c WHERE c.task=t.id AND c.session=?2)
+                OR EXISTS(SELECT 1 FROM worker_messages w WHERE w.task=t.id AND w.parent=?2)
+            )",
+                params![task_id, session as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let owner = owner
+            .filter(|owner| mounted.iter().any(|plugin| &plugin.identifier == owner))
+            .ok_or("Task is unavailable.")?;
+        let task = handle_rpc(db, &owner, "tasks.get", json!({"taskId":task_id}))?;
+        if task.to_string().len() > crate::limits::MAX_ASYNC_TOOL_RESULT_BYTES {
+            return Err(
+                "The task result is too large. Open the plugin workbench for details.".into(),
+            );
+        }
+        Ok(task)
+    })
+}
+
 pub(crate) fn deliver(app: &RuntimeContext) -> Result<(), String> {
     let results = app.store.tasks.transaction(|db| {
         let mut query = db.prepare(
             "SELECT c.id,c.session,c.turn,c.owner,c.payload,c.status,c.task,COALESCE(json_extract(t.summary,'$.status'),'')
-             FROM capability_calls c LEFT JOIN tasks t ON c.task=t.id WHERE c.delivered=0 ORDER BY c.rowid DESC LIMIT 100"
+             FROM capability_calls c LEFT JOIN tasks t ON c.task=t.id
+             WHERE c.delivered=0 AND (c.id NOT LIKE 'mcp-%' OR c.id LIKE 'mcp-worker-%')
+             ORDER BY c.rowid DESC LIMIT 100"
         ).map_err(err)?;
         let rows = query.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,
             r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,String>(7)?))).map_err(err)?;
@@ -541,11 +970,15 @@ pub(crate) fn deliver(app: &RuntimeContext) -> Result<(), String> {
     })?;
     for (id, session, turn, owner, payload, status, task_id, task_status) in results {
         let call = decode_call(&payload)?;
-        if call.tool.effect == PluginToolEffect::Workflow {
-            mark_delivered(&app.store, &id)?;
+        if !awaiting(&app.store, session as u64, turn as u64, &id) {
+            if call.tool.effect == PluginToolEffect::Workflow && task_id.is_some() {
+                mark_delivered(&app.store, &id)?;
+            }
             continue;
         }
-        if !awaiting(&app.store, session as u64, turn as u64, &id) {
+        if id.starts_with("mcp-worker-") && app.store.turn_tasks.lock().map_err(err)?
+            .contains_key(&(session as u64)) {
+            // Wait until the previous ACP child and its permission handles are closed.
             continue;
         }
         let (ok, result) = if status == "denied" {
@@ -561,6 +994,8 @@ pub(crate) fn deliver(app: &RuntimeContext) -> Result<(), String> {
                     .rpc(&owner, "tasks.cancel", json!({"taskId":task}));
             }
             (false, json!({"error":error}))
+        } else if call.tool.effect == PluginToolEffect::Workflow && task_id.is_some() {
+            (true, json!({"status":"queued","taskId":task_id}))
         } else if matches!(
             task_status.as_str(),
             "completed" | "failed" | "cancelled" | "interrupted"

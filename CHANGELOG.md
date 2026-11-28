@@ -8,13 +8,12 @@ First open-source release.
 
 ### Added
 
-- Electron + React workbench with a Rust sidecar per workspace window.
+- GPUI desktop workbench with a Rust sidecar per workspace window.
 - Persistent sessions with inspectable steps, stop and continue-from-checkpoint, and up to 4 concurrently running sessions per workspace.
 - Model providers: OpenAI-compatible, Anthropic, and Gemini with API keys (from settings or environment variables), plus unofficial Codex and Antigravity sign-in adapters.
 - Agents with their own model, prompt, context folders, mounted plugins, and before/after hooks; explicit `@Agent Name` routing.
 - Read-only workspace tools for agents: list, read, and search files.
-- Plugin system with sandboxed main and background views, inline renderers, and `@daily/plugin-sdk`: storage, private files, workspace files, guarded network fetch, model calls, structured agent tasks with async tool pauses, sub-agents, and host-owned agent sessions.
-- English and Simplified Chinese interface.
+- Built-in workbenches and installable WebAssembly extensions with a validated host API for storage, private files, workspace files, guarded network fetch, model calls, structured agent tasks with async tool pauses, sub-agents, and host-owned agent sessions.
 - Documentation: architecture, protocol, settings, plugin development, and the subscription adapter disclaimer.
 
 ### Changed

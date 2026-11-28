@@ -190,7 +190,9 @@ impl AppState {
             session.next_turn_id += 1;
             session.running_turn_id = Some(turn_id);
             session.turns.push(AgentTurn {
+                acp_session_start: None,
                 worker_event: None,
+                assigned_object: None,
                 id: turn_id,
                 prompt: prompt.to_string(),
                 response: String::new(),
@@ -222,7 +224,9 @@ impl AppState {
                 }
             }
         }
-        self.active_session_id = Some(session_id);
+        if self.session(session_id).is_some_and(|session| session.worker_binding.is_none()) {
+            self.active_session_id = Some(session_id);
+        }
         self.runtime_status = "Turn queued".into();
         self.push_message(session_id, MessageRole::User, prompt, Some(turn_id));
         self.push_memory(
@@ -307,6 +311,7 @@ impl AppState {
             return Err("Only a failed or stopped turn can be continued.".into());
         }
         turn.error_code = None;
+        turn.acp_session_start = None;
         let error_view = format!("turn-{turn_id}-error");
         turn.event_views.retain(|view| view.id != error_view);
         turn.steps.retain(|step| step.selected_kind != "error");
@@ -322,7 +327,9 @@ impl AppState {
             .retain(|entry| entry.turn_id != turn_id || !matches!(entry.kind, MemoryKind::Error));
         session.running_turn_id = Some(turn_id);
         session.updated_at = unix_timestamp();
-        self.active_session_id = Some(session_id);
+        if self.session(session_id).is_some_and(|session| session.worker_binding.is_none()) {
+            self.active_session_id = Some(session_id);
+        }
         self.runtime_status = "Continuing turn".into();
         Ok(())
     }

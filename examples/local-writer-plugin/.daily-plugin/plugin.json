@@ -5,6 +5,14 @@
   "version": "0.1.0",
   "author": "Local Dev",
   "contributes": {
+    "skills": [
+      {
+        "id": "branching-plots",
+        "name": "Branching plots",
+        "description": "Work with an author to develop and compare branching plot directions.",
+        "path": "skills/branching-plots/SKILL.md"
+      }
+    ],
     "views": [
       {
         "id": "writer-lab.canvas",

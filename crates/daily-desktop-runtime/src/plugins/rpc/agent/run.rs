@@ -63,10 +63,10 @@ pub(crate) async fn plugin_agent_run(
             .or_else(|| app_state.agent_apps.first())
             .cloned()
             .ok_or_else(|| "No agent app is available.".to_string())?;
+        let spec = AgentSpec::for_embedded(Some(&agent_app));
         let manifests = app_state
             .plugins
-            .prompt_manifests(&agent_app.mounted_plugin_ids);
-        let model_config = effective_model_config(&app_state.model_config, Some(&agent_app));
+            .prompt_manifests(&spec.plugin_ids);
         let runtime_input = TurnRuntimeInput {
             capability_resume: None,
             host_tools: Vec::new(),
@@ -76,8 +76,8 @@ pub(crate) async fn plugin_agent_run(
                 state.agent_checkpoints.clone(),
             )),
             runtime_checkpoint: None,
-            agent: effective_agent_config(&app_state.agent_config, Some(&agent_app), &manifests),
-            model: model_config,
+            agent: spec.agent_config(&app_state.agent_config, &manifests),
+            model: spec.model(&app_state.model_config),
             workspace_root: app_state.workspace_root.clone(),
             dialogue: Vec::new(),
             history_summary: None,
@@ -157,9 +157,10 @@ pub(crate) async fn plugin_agent_resume(
             .find(|agent| agent.id == pending.agent_app_id)
             .cloned()
             .ok_or_else(|| "Pending agent run references an unavailable agent app.".to_string())?;
+        let spec = AgentSpec::for_embedded(Some(&agent_app));
         let manifests = app_state
             .plugins
-            .prompt_manifests(&agent_app.mounted_plugin_ids);
+            .prompt_manifests(&spec.plugin_ids);
         let observation = AgentToolObservation::resumed(
             pending.pending_tool.tool_id.clone(),
             pending.pending_tool.tool_name.clone(),
@@ -190,8 +191,8 @@ pub(crate) async fn plugin_agent_resume(
                 state.agent_checkpoints.clone(),
             )),
             runtime_checkpoint: None,
-            agent: effective_agent_config(&app_state.agent_config, Some(&agent_app), &manifests),
-            model: effective_model_config(&app_state.model_config, Some(&agent_app)),
+            agent: spec.agent_config(&app_state.agent_config, &manifests),
+            model: spec.model(&app_state.model_config),
             workspace_root: app_state.workspace_root.clone(),
             dialogue: Vec::new(),
             history_summary: None,

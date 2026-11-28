@@ -53,7 +53,7 @@ export type ModelInvokeRequest = {
   temperature?: number;
   maxOutputTokens?: number;
   /** Optional per-call reasoning effort; hosts that do not support it ignore the hint. */
-  reasoningEffort?: "low" | "medium" | "high" | "xhigh";
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
   /** Up to 4 plugin-private PNG, JPEG or WebP files shown to the model; see `acceptsImages`. */
   images?: string[];
 };
@@ -462,6 +462,27 @@ export type PluginTheme = "light" | "dark";
 /** An object inside this plugin that Daily was asked to open. */
 export type PluginViewTarget = { kind: string; id: string };
 
+/** A view tab shown in the workbench bar Daily draws above the view. */
+export type PluginViewTab = { id: string; label: string; /** Short count or marker after the label. */ badge?: string };
+
+/**
+ * The workbench bar. Daily draws it above every plugin view so all plugins share one frame
+ * (Paperweight v2: the host owns navigation chrome, the plugin owns its canvas). Callbacks run in
+ * the plugin's own code. Pass `null` to fall back to the view title.
+ */
+export type PluginViewHeader = {
+  /** Where the user is, outermost first: book › volume › chapter. */
+  breadcrumb?: string[];
+  /** At most four; Daily draws them as one segmented control. */
+  tabs?: PluginViewTab[];
+  activeTab?: string;
+  onTab?(id: string): void;
+  /** Persistence state, shown as a light and a word. */
+  status?: { state: "saved" | "saving" | "error"; label?: string };
+  /** The one primary action of the view (Daily draws it as the dyed key). */
+  primary?: { label: string; disabled?: boolean; onClick(): void };
+};
+
 /** What a view gets when it mounts. `theme`, `visible` and `target` hold the current values. */
 export type PluginViewContext = {
   viewId: string;
@@ -479,7 +500,15 @@ export type PluginViewContext = {
   /** Present when opened from a task result on hosts that support object navigation. */
   target?: PluginViewTarget;
   onTargetChange?(listener: (target: PluginViewTarget | undefined) => void): () => void;
+  /** Opens this object's plugin agent in Daily's Copilot dock. A message starts work immediately. */
   openConversation?(target: PluginViewTarget, message?: string): Promise<void>;
+  /** Describes the workbench bar Daily draws above the view. Hosts without a bar leave it undefined. */
+  setHeader?(header: PluginViewHeader | null): void;
+  /**
+   * Tells Daily which object the user is working on. The Copilot dock follows it: it shows that
+   * object's conversation, and the first message starts one. `label` is the object's human name.
+   */
+  setSelection?(target: PluginViewTarget | null, label?: string): void;
 };
 
 export type PluginView = {

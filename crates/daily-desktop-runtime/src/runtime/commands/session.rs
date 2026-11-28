@@ -118,6 +118,7 @@ pub(crate) fn retry_session_turn(
         state,
         RunSessionTurnInput {
             session_id: input.session_id,
+            request_id: None,
             text: retry_text,
             images: retry_images,
             object: None,

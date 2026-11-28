@@ -5,7 +5,7 @@
 
 [English](README.md)
 
-Daily 是一个本地桌面工作台，用来让 AI 智能体在你电脑上的某个文件夹里工作。界面基于 Electron + React，智能体循环、模型提供商、持久化和经宿主校验的插件接口由一个 Rust 运行时负责。
+Daily 是一个本地桌面工作台，用来让 AI 智能体在你电脑上的某个文件夹里工作。原生界面基于 GPUI，智能体循环、模型提供商、持久化和经宿主校验的插件接口由一个 Rust 运行时负责。
 
 <!-- 截图：添加 docs/images/workbench.png 后在此引用。 -->
 
@@ -17,41 +17,42 @@ Daily 是一个本地桌面工作台，用来让 AI 智能体在你电脑上的�
 - **智能体与钩子**：为智能体单独配置模型、提示词、上下文目录和插件；用 `@智能体名` 指定由谁处理，并在每轮开始前或完成后自动运行其他智能体。
 - **工作区工具**：智能体可以列出、读取和搜索工作区文件（只读，私有的 `.daily` 目录对其不可见），同一步里的多次读取会并行执行。
 - **独立的多智能体 SDK**：[`daily-agent-core`](crates/daily-agent-core) 提供运行管理、串行/并行/DAG 编排、递归代理、共享预算和版本化检查点；[`daily-agent-providers`](crates/daily-agent-providers) 提供模型协议。运行 `cargo run -p daily-agent-core --example framework` 可离线体验。桌面端保留 `daily_core::sdk` 兼容入口。
-- **插件**：插件可以提供沙箱视图（主视图或后台视图）、内联渲染器和智能体工具，并通过类型化 SDK 使用宿主能力：存储、工作区文件、网络请求、模型调用，以及可在工具处暂停与恢复的结构化智能体任务。
-- **中英文界面**。
+- **插件**：内置 Writer、交易 Timeline、Journal 和短剧工坊。可安装 WebAssembly 扩展，由 Rust 校验其宿主调用。
+- **项目终端**：按项目启动 Codex CLI 或 Claude Code，查看会话历史与可用额度。
 
 ## 状态
 
-Daily 仍处于早期阶段。本地验证使用 Apple Silicon macOS，CI 覆盖 Linux、macOS 和 Windows；构建产物未签名，也没有自动更新。1.0 之前磁盘数据格式可能发生不兼容的变化。
+GPUI 仍处于预览阶段。本地验证使用 Apple Silicon macOS，Windows x64 由 CI 构建。插件后台自动化和短剧视频工作流仍在移植。
 
 ## 快速开始
 
-环境要求：
-
-- Windows 10/11 x64，或 Apple Silicon 上的 macOS 14 及以上
-- Node.js 22.12 及以上（仓库包含 `.nvmrc`）
-- 当前稳定版 Rust 工具链（[rustup](https://rustup.rs)）
-- Windows：Visual Studio Build Tools，安装“使用 C++ 的桌面开发”和 Windows SDK
-- macOS：Xcode 命令行工具（`xcode-select --install`）
+- macOS 14+（Apple Silicon），安装 Xcode 命令行工具。Windows 10/11 x64 需要 Visual Studio Build Tools 的 C++ 桌面开发组件和 Windows SDK。
+- 安装 [rustup](https://rustup.rs) 与 Node.js 22.12 或更高版本。构建脚本使用 Rust 1.98.1。
 
 ```bash
 git clone https://github.com/JinXingJX/daily.git
 cd daily
-npm ci
+rustup toolchain install 1.98.1 --profile minimal
 npm run dev
 ```
 
-`npm run dev` 会以调试模式构建 Rust sidecar，并启动带热更新的 Electron。首次启动时会让你选择一个工作区目录，之后会自动恢复上次打开的窗口。
+每次运行都会检查并增量构建 GPUI 和 Rust sidecar，构建完成后直接打开桌面窗口。首次构建需下载 Rust 依赖。只启动桌面端时可以跳过 `npm ci` 和安装 DMG。
 
-App、Core、Writer、Timeline 的完整安装步骤见 [Windows 使用指南](docs/windows.md)。构建两个插件时，主应用的本地目录需命名为 `daliy`。
+传入工作区路径可直接打开该目录。省略路径时恢复上次的窗口，或显示工作区选择入口。
+
+```bash
+npm run dev -- "/path/to/workspace"
+```
+
+Windows 的源码构建和打包步骤见 [Windows 使用指南](docs/windows.md)。
 
 ## 配置模型
 
-打开 **设置 → 模型提供商**。
+打开 **设置**，在 JSON 编辑器里选择用户或本地设置。
 
 ### API Key 提供商
 
-点击 **添加 API 提供商**，选择 OpenAI 兼容、Anthropic 或 Gemini。填写模型 ID（例如 `gpt-4.1`、`claude-sonnet-4-5` 或 `gemini-2.5-pro`），然后粘贴 API Key，或者留空以读取环境变量：
+在 `auth.configs` 中配置提供商、模型 ID 和凭据。可通过 `apiKeyEnv` 引用环境变量。
 
 | 提供商 | 默认地址 | 环境变量 |
 | --- | --- | --- |
@@ -80,39 +81,32 @@ Daily 也可以复用本机已安装的 Codex CLI 或 Antigravity 2.x 客户端�
 
 ## 插件
 
-在 **设置 → 插件 → 安装本地插件** 中填写插件目录（或其 `.daily-plugin/plugin.json`）的绝对路径即可安装；如需热更新，可再填写一个 `localhost` 开发服务器地址。
+在左侧 **插件** 中打开 Writer、交易 Timeline、Journal 和短剧工坊。原生工作台沿用原插件 ID，读取已有工作区的插件数据。
 
-已启用的插件可以使用宿主的全部 API，**请只安装你信任的插件**。开发插件请从 [docs/plugin-development.md](docs/plugin-development.md)、[`packages/plugin-sdk`](packages/plugin-sdk) 中的类型化 SDK 和 [`examples/local-writer-plugin`](examples/local-writer-plugin) 中的最小示例开始。
+安装原生扩展时，选择包含 `.wasm` 入口的 `plugin.json`。扩展开发请参考 [原生 SDK](packages/native-plugin-sdk) 和 [示例](examples/native-plugin)。TypeScript SDK 仍供已有插件仓库使用。
 
 ## 架构
 
 ```text
-React 渲染进程 ──contextBridge──▶ Electron 主进程 ──stdio 上的 JSONL──▶ daily-app-server
-可信插件 ES 模块 ──直接宿主 API──┘                                          │
-                                                                          ▼
-                                  daily-desktop-runtime：桌面插件、设置、会话、持久化
-                                      ├── daily-agent-core：agent SDK
-                                      └── daily-agent-providers：模型通信 → agent SDK
+GPUI 客户端 ──stdio 上的 JSONL──▶ daily-app-server
+                                    └── daily-desktop-runtime：会话、插件、设置和持久化
+                                        ├── daily-agent-core：智能体 SDK
+                                        └── daily-agent-providers：模型通信
 ```
 
-每个工作区窗口对应一个独立的 sidecar 进程。详见 [docs/architecture.md](docs/architecture.md) 与 [docs/protocol.md](docs/protocol.md)。
+每个工作区窗口对应一个独立 sidecar 进程。详见 [架构](docs/architecture.md) 和 [协议](docs/protocol.md)。
 
 ## 开发
 
 | 命令 | 作用 |
 | --- | --- |
-| `npm run dev` | 构建调试版 sidecar 并启动带热更新的 Electron |
-| `npm run dev:web` | 只运行渲染进程（桌面命令不可用） |
-| `npm test` | Rust 测试、协议检查、渲染进程与 Electron 测试、生产构建 |
-| `npm run typecheck` | 检查渲染进程、主进程和 preload 的类型 |
-| `npm run gen:protocol` | 从 Rust 重新生成 TypeScript 协议类型、IPC 白名单和 SDK 方法列表 |
+| `npm run dev` | 构建调试版 GPUI 与 sidecar 并启动 |
+| `npm run build` | 构建调试版 GPUI 与 sidecar |
+| `npm ci && npm test` | 安装 SDK 检查依赖、运行 Rust 测试和插件协议检查 |
+| `npm run gen:protocol` | 从 Rust 生成插件 SDK 的 RPC 方法列表 |
 | `npm run package:agent-sdk` | 验证并打包独立 Rust SDK 源码 |
-| `cargo test --workspace` | 只运行 Rust 测试 |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 严格的 Rust 静态检查 |
-| `npm run package:win` | 在 `release/` 中构建未签名的 Windows x64 NSIS 安装包 |
-| `npm run package:mac` | 在 `release/` 中构建未签名的 Apple Silicon ZIP 和 DMG |
-
-做自动化界面检查时，开发构建支持 `DAILY_WORKSPACE=/absolute/path`（直接打开该工作区）和 `DAILY_CAPTURE_PATH=/tmp/shot.png`（加载后保存截图）。
+| `npm run package:win` | 在 `release/gpui/` 构建 Windows x64 NSIS 安装包 |
+| `npm run package:mac` | 在 `release/gpui/` 构建 macOS arm64 ZIP 和 DMG |
 
 提交 Pull Request 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -123,7 +117,6 @@ React 渲染进程 ──contextBridge──▶ Electron 主进程 ──stdio �
 - 智能体系统提示词和内置模型提示词为英文。
 - 插件市场目前只是静态示例列表。
 - 每个工作区最多同时运行 4 个会话。
-- 内置的智能体工具只能读取工作区。没有 MCP 客户端，也没有内置的写文件或执行命令的工具；插件可以提供自己的工具。
 - 历史和工具结果的 token 预算是估算值，没有使用各服务商的分词器精确计数。
 
 ## 免责声明

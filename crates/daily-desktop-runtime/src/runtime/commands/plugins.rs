@@ -11,7 +11,7 @@ use crate::runtime::events::mutate_state;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Where a plugin's built module lives on disk; Electron main serves `root` to the renderer.
+/// File location and revision of an installed plugin entry.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginModule {
@@ -157,8 +157,19 @@ pub(crate) async fn plugin_host_rpc(
     input: PluginHostRpcInput,
     _state: &AgentStore,
 ) -> CoreResult<Value> {
+    let limit = plugin_rpc_payload_limit(input.method.as_str());
+    #[cfg(feature = "native-plugins")]
+    let limit = if input.plugin_id == "daily.trading_timeline"
+        && input.method == "storage.set"
+        && input.payload["key"] == "timeline.state.v1"
+    {
+        // Timeline updates replace its state document. Storage still bounds the final file size.
+        crate::limits::FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES
+    } else {
+        limit
+    };
     if serde_json::to_string(&input.payload)
-        .map(|payload| payload.len() > plugin_rpc_payload_limit(input.method.as_str()))
+        .map(|payload| payload.len() > limit)
         .unwrap_or(true)
     {
         return Err(CoreError::PayloadTooLarge(format!(

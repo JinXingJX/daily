@@ -1,8 +1,8 @@
 use crate::agent;
 use crate::agent::{
-    AgentStore, AppSnapshot, BindSessionAgentInput, ContextRootOption, CreateAgentAppInput,
-    CreateWorkspaceNodeInput, DeleteAgentAppInput, DeleteWorkspaceNodeInput,
-    MoveWorkspaceNodeInput, OpenSessionInput, RenameWorkspaceNodeInput,
+    AddProjectInput, AgentStore, AppSnapshot, BindSessionAgentInput, ContextRootOption,
+    CreateAgentAppInput, CreateWorkspaceNodeInput, DeleteAgentAppInput, DeleteWorkspaceNodeInput,
+    MoveWorkspaceNodeInput, OpenSessionInput, RemoveProjectInput, RenameWorkspaceNodeInput,
 };
 use crate::limits::MAX_CONTEXT_ROOTS;
 use crate::runtime::context::RuntimeContext;
@@ -16,9 +16,40 @@ pub(crate) fn create_workspace_node(
     state: &AgentStore,
 ) -> Result<AppSnapshot, String> {
     mutate_state(&app, state, |store| {
-        store.create_workspace_node(input.parent_id, input.kind, &input.name)?;
+        let session_id = store.create_scoped_workspace_node(
+            input.parent_id,
+            input.kind,
+            &input.name,
+            input.project_id,
+            input.plugin_id,
+        )?;
+        if let Some(checkout_id) = input.checkout_id {
+            store.bind_checkout(
+                session_id.ok_or("Select a session for this checkout.")?,
+                checkout_id,
+            )?;
+        }
         Ok(())
     })
+}
+
+pub(crate) fn add_project(
+    app: RuntimeContext,
+    input: AddProjectInput,
+    state: &AgentStore,
+) -> Result<AppSnapshot, String> {
+    mutate_state(&app, state, |store| {
+        store.add_project(&input.path, input.name.as_deref())?;
+        Ok(())
+    })
+}
+
+pub(crate) fn remove_project(
+    app: RuntimeContext,
+    input: RemoveProjectInput,
+    state: &AgentStore,
+) -> Result<AppSnapshot, String> {
+    mutate_state(&app, state, |store| store.remove_project(&input.project_id))
 }
 
 pub(crate) fn rename_workspace_node(

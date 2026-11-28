@@ -119,7 +119,7 @@ fn modified(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// External paths originate in Electron's picker or a validated workspace path.
+/// External paths originate in the desktop file picker or a validated workspace path.
 pub(crate) fn register(
     root: &Path,
     plugin: &str,

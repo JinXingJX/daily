@@ -1,0 +1,9 @@
+{
+  "identifier": "example.daily_native",
+  "name": "Native extension example",
+  "version": "0.1.0",
+  "entry": "extension.wasm",
+  "contributes": {
+    "views": [{ "id": "example.main", "title": "Example" }]
+  }
+}

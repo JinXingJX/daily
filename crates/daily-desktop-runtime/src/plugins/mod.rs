@@ -1,7 +1,7 @@
 pub(crate) mod agent_runs;
 pub(crate) mod agent_sessions;
 mod builtin;
-mod manifest;
+pub(crate) mod manifest;
 pub(crate) mod rpc;
 mod state;
 mod types;
@@ -68,6 +68,35 @@ mod tests {
 
         assert!(!loaded.is_enabled(BUILTIN_WEATHER_ID));
         assert!(loaded.is_installed(BUILTIN_WEATHER_ID));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(feature = "native-plugins")]
+    #[test]
+    fn native_workbench_uses_existing_plugin_id_and_enabled_state() {
+        let root = unique_test_dir("daily-native-workbench");
+        let mut state = PluginState::default();
+        let writer = "daily.writer";
+        state.disable(writer).unwrap();
+        state.dev_plugins.push(LocalDevPluginRef {
+            plugin_id: writer.into(),
+            manifest_path: root
+                .join("old-installation/plugin.json")
+                .display()
+                .to_string(),
+            dev_url: None,
+        });
+        state.persist(&root).unwrap();
+        let loaded = PluginState::load(&root).unwrap();
+        let writers: Vec<_> = loaded
+            .installed_manifests()
+            .into_iter()
+            .filter(|manifest| manifest.identifier == writer)
+            .collect();
+        assert_eq!(writers.len(), 1);
+        assert!(!writers[0].enabled);
+        assert_eq!(writers[0].contributes.views[0].id, "writer.workbench");
+        assert!(loaded.local_dev_manifest_path(writer).is_some());
         let _ = fs::remove_dir_all(root);
     }
 

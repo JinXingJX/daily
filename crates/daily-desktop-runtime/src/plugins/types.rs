@@ -53,6 +53,9 @@ pub enum PluginSourceKind {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginContributions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub task_kinds: Option<Vec<String>>,
     pub renderers: Vec<PluginRendererContribution>,
     pub agent_tools: Vec<PluginAgentToolContribution>,
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -61,6 +64,9 @@ pub struct PluginContributions {
     #[cfg_attr(feature = "ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompts: Option<Vec<PluginPromptContribution>>,
+    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<PluginSkillContribution>>,
     pub views: Vec<PluginViewContribution>,
     pub themes: Vec<PluginThemeContribution>,
     pub hooks: Vec<PluginHookContribution>,
@@ -74,6 +80,19 @@ impl PluginContributions {
     pub fn prompts(&self) -> &[PluginPromptContribution] {
         self.prompts.as_deref().unwrap_or_default()
     }
+    pub fn skills(&self) -> &[PluginSkillContribution] {
+        self.skills.as_deref().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSkillContribution {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub path: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]

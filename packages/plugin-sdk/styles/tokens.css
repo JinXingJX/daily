@@ -1,0 +1,832 @@
+/* Paperweight 镇纸 Design Tokens & Material System
+ * Light theme: Paper (default, [data-theme="paper"] / [data-theme="light"])
+ * Dark theme: Graphite ([data-theme="graphite"] / [data-theme="dark"] or prefers-color-scheme: dark)
+ * Core law: Soft shell, crisp warm paper (paper stays warm #FBF8F0 in both themes).
+ */
+
+/* 1. Theme: Paper (light default) */
+:root,
+[data-theme="paper"],
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Shell & Controls (Soft silicone) */
+  --pw-shell: #E8E2D6;
+  --pw-shell-rgb: 232 226 214;
+  --pw-plate: #F2EEE7;
+  --pw-plate-rgb: 242 238 231;
+  --pw-plate-line: #CFC5B3;
+  --pw-shell-hi: #FBF8F2;
+  --pw-shell-hi-rgb: 251 248 242;
+  --pw-shell-lo: #CBC2B2;
+  --pw-shell-lo-rgb: 203 194 178;
+  --pw-well: #DFD8CA;
+  --pw-well-rgb: 223 216 202;
+  --pw-field-edge: #7F7668;
+  --pw-screen: #CDD1BB;
+  --pw-screen-rgb: 205 209 187;
+  --pw-raised-top: #F1ECE3;
+  --pw-raised-top-rgb: 241 236 227;
+  --pw-raised-bottom: #E3DCCF;
+  --pw-key-edge: #AFA48F;
+  --pw-raised-bottom-rgb: 227 220 207;
+  --pw-ink: #2A2723;
+  --pw-ink-rgb: 42 39 35;
+  --pw-ink-2: #615A51;
+  --pw-ink-2-rgb: 97 90 81;
+  --pw-ink-3: #615A51;
+  --pw-ink-3-rgb: 97 90 81;
+  --pw-ink-on-ink: #F4EFE6;
+  --pw-ink-on-ink-rgb: 244 239 230;
+  --pw-line-shell: #D3CABA;
+  --pw-line-shell-rgb: 211 202 186;
+  --pw-tick: #7F7668;
+  --pw-tick-rgb: 127 118 104;
+
+  /* Paper (Crisp warm paper — invariant across light & dark themes) */
+  --pw-paper: #FBF8F0;
+  --pw-paper-rgb: 251 248 240;
+  --pw-paper-ink: #22201C;
+  --pw-paper-ink-rgb: 34 32 28;
+  --pw-paper-ink-3: #6E675C;
+  --pw-paper-ink-3-rgb: 110 103 92;
+  --pw-paper-line: #E2D9C7;
+  --pw-paper-line-rgb: 226 217 199;
+  --pw-paper-line-strong: #D5CAB5;
+  --pw-paper-line-strong-rgb: 213 202 181;
+  --pw-stub-line: #BDB29C;
+  --pw-stub-line-rgb: 189 178 156;
+  --pw-paper-online: #55612A;
+  --pw-paper-online-rgb: 85 97 42;
+  --pw-paper-pending: #74530E;
+  --pw-paper-pending-rgb: 116 83 14;
+  --pw-paper-error: #B23A14;
+  --pw-paper-error-rgb: 178 58 20;
+  --pw-paper-signal-ink: #A8411A;
+  --pw-paper-signal-ink-rgb: 168 65 26;
+  --pw-paper-tint-online: #E1E6CF;
+  --pw-paper-tint-online-rgb: 225 230 207;
+  --pw-paper-tint-signal: #F4D9CB;
+  --pw-paper-tint-signal-rgb: 244 217 203;
+
+  /* Badge (Dark entity card in both themes) */
+  --pw-badge: #1C1D20;
+  --pw-badge-rgb: 28 29 32;
+  --pw-badge-edge: #1C1D20;
+  --pw-badge-edge-rgb: 28 29 32;
+  --pw-badge-ink: #ECE7DC;
+  --pw-badge-ink-rgb: 236 231 220;
+  --pw-badge-ink-3: #9A958B;
+  --pw-badge-ink-3-rgb: 154 149 139;
+
+  /* Signal & Dyed Action */
+  --pw-signal: #C4522A;
+  --pw-signal-rgb: 196 82 42;
+  --pw-signal-ink: #A8411A;
+  --pw-action-ink: var(--pw-signal-ink);
+  --pw-signal-ink-rgb: 168 65 26;
+  --pw-dyed-top: #F3AE8C;
+  --pw-dyed-top-rgb: 243 174 140;
+  --pw-dyed-bottom: #E99067;
+  --pw-dyed-bottom-rgb: 233 144 103;
+  --pw-dyed-ink: #3A1E10;
+  --pw-dyed-ink-rgb: 58 30 16;
+  --pw-lcd-ink: #4E5A26;
+  --pw-lcd-ink-rgb: 78 90 38;
+
+  /* Category colours: solid (本色) on paper and entity marks; stripes only while running (.pw-fx-belt) */
+  --pw-cat-orange: #E05A26;
+  --pw-cat-orange-rgb: 224 90 38;
+  --pw-cat-orange-2: #E8693A;
+  --pw-cat-orange-2-rgb: 232 105 58;
+  --pw-cat-olive: #6F7D3C;
+  --pw-cat-olive-rgb: 111 125 60;
+  --pw-cat-olive-2: #7C8A47;
+  --pw-cat-olive-2-rgb: 124 138 71;
+  --pw-cat-mustard: #D9A13A;
+  --pw-cat-mustard-rgb: 217 161 58;
+  --pw-cat-mustard-2: #E3AE4D;
+  --pw-cat-mustard-2-rgb: 227 174 77;
+  --pw-cat-slate: #7C8FB8;
+  --pw-cat-slate-rgb: 124 143 184;
+  --pw-cat-slate-2: #8A9CC3;
+  --pw-cat-slate-2-rgb: 138 156 195;
+  --pw-cat-charcoal: #3A3834;
+  --pw-cat-charcoal-rgb: 58 56 52;
+  --pw-cat-charcoal-2: #46443F;
+  --pw-cat-charcoal-2-rgb: 70 68 63;
+  --pw-cat-lilac: #B79AD0;
+  --pw-cat-lilac-rgb: 183 154 208;
+  --pw-cat-lilac-2: #C3A9DA;
+  --pw-cat-lilac-2-rgb: 195 169 218;
+
+  /* Status & Tints (Shell) */
+  --pw-status-online: #55612A;
+  --pw-status-online-rgb: 85 97 42;
+  --pw-status-pending: #74530E;
+  --pw-status-pending-rgb: 116 83 14;
+  --pw-status-error: #B23A14;
+  --pw-status-error-rgb: 178 58 20;
+  --pw-status-idle: #857D71;
+  --pw-status-idle-rgb: 133 125 113;
+  --pw-tint-signal: #F4D9CB;
+  --pw-tint-signal-rgb: 244 217 203;
+  --pw-tint-online: #E1E6CF;
+  --pw-tint-online-rgb: 225 230 207;
+
+  /* Holographic strip (Badge only) */
+  --pw-holo-1: #7FD6C9;
+  --pw-holo-1-rgb: 127 214 201;
+  --pw-holo-2: #A99BF0;
+  --pw-holo-2-rgb: 169 155 240;
+  --pw-holo-3: #F0B4C8;
+  --pw-holo-3-rgb: 240 180 200;
+  --pw-holo-4: #F2D58A;
+  --pw-holo-4-rgb: 242 213 138;
+
+  /* Shadows */
+  --pw-shadow-shell: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  --pw-shadow-raised: 0 3px 0 #AFA48F, -3px -3px 8px #FBF8F2, 4px 7px 12px rgba(120, 100, 70, 0.28), inset 0 1px 0 #FFFFFF;
+  --pw-shadow-raised-hover: 0 4px 0 #AFA48F, -4px -4px 10px #FBF8F2, 6px 10px 16px rgba(120, 100, 70, 0.32), inset 0 1px 0 #FFFFFF;
+  --pw-shadow-raised-sm: 0 2px 0 #AFA48F, -2px -2px 5px #FBF8F2, 2px 4px 7px rgba(120, 100, 70, 0.25), inset 0 1px 0 #FFFFFF;
+  --pw-shadow-field: inset 0 -1.5px 0 #7F7668, inset 3px 3px 7px #C9C0AF, inset -3px -3px 7px #FBF8F2;
+  --pw-shadow-well: inset 3px 3px 7px #C9C0AF, inset -3px -3px 7px #FBF8F2;
+  --pw-shadow-well-sm: inset 2px 2px 5px #C9C0AF, inset -2px -2px 5px #FBF8F2;
+  --pw-shadow-screen: inset 0 2px 5px rgba(40, 45, 20, 0.28), inset 0 0 0 1px rgba(40, 45, 20, 0.12);
+  --pw-shadow-press: inset 2px 3px 6px #C9C0AF, inset -2px -2px 5px #FBF8F2;
+  --pw-shadow-paper: 0 12px 18px -12px rgba(60, 45, 20, 0.45);
+  --pw-shadow-paper-hover: 0 16px 22px -12px rgba(60, 45, 20, 0.55);
+  --pw-shadow-badge: 0 18px 22px -12px rgba(40, 30, 15, 0.6);
+  --pw-shadow-popover: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 24px 44px -22px rgba(60, 45, 20, 0.5), 0 0 0 1px rgba(150, 135, 110, 0.18);
+  --pw-shadow-dyed: 0 3px 0 #C2683F, -3px -3px 8px #FBF1EA, 4px 7px 12px rgba(196, 110, 70, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  --pw-shadow-focus: 0 0 0 3px rgba(196, 82, 42, 0.45);
+  --pw-shadow-error: 0 0 0 3px rgba(178, 58, 20, 0.4);
+  --pw-shadow-field-focus: var(--pw-shadow-field), var(--pw-shadow-focus);
+  --pw-shadow-field-error: var(--pw-shadow-field), var(--pw-shadow-error);
+  --pw-shadow-well-focus: var(--pw-shadow-well), var(--pw-shadow-focus);
+  --pw-shadow-well-error: var(--pw-shadow-well), var(--pw-shadow-error);
+  --pw-shadow-raised-focus: var(--pw-shadow-raised), var(--pw-shadow-focus);
+  --pw-shadow-dyed-focus: var(--pw-shadow-dyed), var(--pw-shadow-focus);
+  --pw-overlay: rgba(28, 29, 32, 0.42);
+  --pw-scrollbar-thumb: rgba(42, 39, 35, 0.22);
+}
+
+/* 2. Theme: Graphite (dark shell, warm paper preserved!) */
+[data-theme="graphite"],
+[data-theme="dark"] {
+  color-scheme: dark;
+  --pw-shell: #25262A;
+  --pw-shell-rgb: 37 38 42;
+  --pw-plate: #2C2D31;
+  --pw-plate-rgb: 44 45 49;
+  --pw-plate-line: #3A3B40;
+  --pw-shell-hi: #303136;
+  --pw-shell-hi-rgb: 48 49 54;
+  --pw-shell-lo: #121315;
+  --pw-shell-lo-rgb: 18 19 21;
+  --pw-well: #1D1E21;
+  --pw-well-rgb: 29 30 33;
+  --pw-field-edge: #77787E;
+  --pw-screen: #151811;
+  --pw-screen-rgb: 21 24 17;
+  --pw-raised-top: #3A3B40;
+  --pw-raised-top-rgb: 58 59 64;
+  --pw-raised-bottom: #2C2D31;
+  --pw-key-edge: #0E0F11;
+  --pw-raised-bottom-rgb: 44 45 49;
+  --pw-ink: #ECE7DC;
+  --pw-ink-rgb: 236 231 220;
+  --pw-ink-2: #A39E93;
+  --pw-ink-2-rgb: 163 158 147;
+  --pw-ink-3: #A39E93;
+  --pw-ink-3-rgb: 163 158 147;
+  --pw-ink-on-ink: #1F1E1C;
+  --pw-ink-on-ink-rgb: 31 30 28;
+  --pw-line-shell: #36373C;
+  --pw-line-shell-rgb: 54 55 60;
+  --pw-tick: #6E6F75;
+  --pw-tick-rgb: 110 111 117;
+  --pw-badge: #141517;
+  --pw-badge-rgb: 20 21 23;
+  --pw-badge-edge: #45464B;
+  --pw-badge-edge-rgb: 69 70 75;
+  --pw-signal: #F07A48;
+  --pw-signal-rgb: 240 122 72;
+  --pw-signal-ink: #F47A48;
+  --pw-action-ink: var(--pw-signal-ink);
+  --pw-signal-ink-rgb: 244 122 72;
+  --pw-lcd-ink: #B6CB78;
+  --pw-lcd-ink-rgb: 182 203 120;
+  --pw-status-online: #B6CB78;
+  --pw-status-online-rgb: 182 203 120;
+  --pw-status-pending: #E8B24A;
+  --pw-status-pending-rgb: 232 178 74;
+  --pw-status-error: #F47A48;
+  --pw-status-error-rgb: 244 122 72;
+  --pw-status-idle: #8E897F;
+  --pw-status-idle-rgb: 142 137 127;
+  --pw-tint-signal: #3A2A22;
+  --pw-tint-signal-rgb: 58 42 34;
+  --pw-tint-online: #28301E;
+  --pw-tint-online-rgb: 40 48 30;
+  --pw-shadow-shell: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --pw-shadow-raised: 0 3px 0 #0E0F11, -3px -3px 8px #303136, 4px 7px 12px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --pw-shadow-raised-hover: 0 4px 0 #0E0F11, -4px -4px 10px #303136, 6px 10px 16px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --pw-shadow-raised-sm: 0 2px 0 #0E0F11, -2px -2px 5px #303136, 2px 4px 7px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --pw-shadow-field: inset 0 -1.5px 0 #77787E, inset 3px 3px 7px #131416, inset -3px -3px 7px #303136;
+  --pw-shadow-well: inset 3px 3px 7px #131416, inset -3px -3px 7px #303136;
+  --pw-shadow-well-sm: inset 2px 2px 5px #131416, inset -2px -2px 5px #303136;
+  --pw-shadow-screen: inset 0 2px 5px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(182, 203, 120, 0.12);
+  --pw-shadow-press: inset 2px 3px 6px #131416, inset -2px -2px 5px #303136;
+  --pw-shadow-paper: 0 12px 18px -12px rgba(0, 0, 0, 0.7);
+  --pw-shadow-paper-hover: 0 16px 22px -12px rgba(0, 0, 0, 0.8);
+  --pw-shadow-badge: 0 18px 22px -12px rgba(0, 0, 0, 0.75);
+  --pw-shadow-popover: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 24px 44px -20px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --pw-shadow-dyed: 0 3px 0 #8E3A18, -3px -3px 8px #34302E, 4px 7px 12px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  --pw-shadow-focus: 0 0 0 3px rgba(240, 122, 72, 0.5);
+  --pw-shadow-error: 0 0 0 3px rgba(244, 122, 72, 0.45);
+  --pw-shadow-field-focus: var(--pw-shadow-field), var(--pw-shadow-focus);
+  --pw-shadow-field-error: var(--pw-shadow-field), var(--pw-shadow-error);
+  --pw-shadow-well-focus: var(--pw-shadow-well), var(--pw-shadow-focus);
+  --pw-shadow-well-error: var(--pw-shadow-well), var(--pw-shadow-error);
+  --pw-shadow-raised-focus: var(--pw-shadow-raised), var(--pw-shadow-focus);
+  --pw-shadow-dyed-focus: var(--pw-shadow-dyed), var(--pw-shadow-focus);
+  --pw-overlay: rgba(10, 11, 13, 0.64);
+  --pw-scrollbar-thumb: rgba(236, 231, 220, 0.2);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --pw-shell: #25262A;
+    --pw-shell-rgb: 37 38 42;
+    --pw-plate: #2C2D31;
+    --pw-plate-rgb: 44 45 49;
+    --pw-plate-line: #3A3B40;
+    --pw-shell-hi: #303136;
+    --pw-shell-hi-rgb: 48 49 54;
+    --pw-shell-lo: #121315;
+    --pw-shell-lo-rgb: 18 19 21;
+    --pw-well: #1D1E21;
+    --pw-well-rgb: 29 30 33;
+    --pw-field-edge: #77787E;
+    --pw-screen: #151811;
+    --pw-screen-rgb: 21 24 17;
+    --pw-raised-top: #3A3B40;
+    --pw-raised-top-rgb: 58 59 64;
+    --pw-raised-bottom: #2C2D31;
+    --pw-key-edge: #0E0F11;
+    --pw-raised-bottom-rgb: 44 45 49;
+    --pw-ink: #ECE7DC;
+    --pw-ink-rgb: 236 231 220;
+    --pw-ink-2: #A39E93;
+    --pw-ink-2-rgb: 163 158 147;
+    --pw-ink-3: #A39E93;
+    --pw-ink-3-rgb: 163 158 147;
+    --pw-ink-on-ink: #1F1E1C;
+    --pw-ink-on-ink-rgb: 31 30 28;
+    --pw-line-shell: #36373C;
+    --pw-line-shell-rgb: 54 55 60;
+    --pw-tick: #6E6F75;
+    --pw-tick-rgb: 110 111 117;
+    --pw-badge: #141517;
+    --pw-badge-rgb: 20 21 23;
+    --pw-badge-edge: #45464B;
+    --pw-badge-edge-rgb: 69 70 75;
+    --pw-signal: #F07A48;
+    --pw-signal-rgb: 240 122 72;
+    --pw-signal-ink: #F47A48;
+    --pw-action-ink: var(--pw-signal-ink);
+    --pw-signal-ink-rgb: 244 122 72;
+    --pw-lcd-ink: #B6CB78;
+    --pw-lcd-ink-rgb: 182 203 120;
+    --pw-status-online: #B6CB78;
+    --pw-status-online-rgb: 182 203 120;
+    --pw-status-pending: #E8B24A;
+    --pw-status-pending-rgb: 232 178 74;
+    --pw-status-error: #F47A48;
+    --pw-status-error-rgb: 244 122 72;
+    --pw-status-idle: #8E897F;
+    --pw-status-idle-rgb: 142 137 127;
+    --pw-tint-signal: #3A2A22;
+    --pw-tint-signal-rgb: 58 42 34;
+    --pw-tint-online: #28301E;
+    --pw-tint-online-rgb: 40 48 30;
+    --pw-shadow-shell: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    --pw-shadow-raised: 0 3px 0 #0E0F11, -3px -3px 8px #303136, 4px 7px 12px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    --pw-shadow-raised-hover: 0 4px 0 #0E0F11, -4px -4px 10px #303136, 6px 10px 16px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    --pw-shadow-raised-sm: 0 2px 0 #0E0F11, -2px -2px 5px #303136, 2px 4px 7px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    --pw-shadow-field: inset 0 -1.5px 0 #77787E, inset 3px 3px 7px #131416, inset -3px -3px 7px #303136;
+    --pw-shadow-well: inset 3px 3px 7px #131416, inset -3px -3px 7px #303136;
+    --pw-shadow-well-sm: inset 2px 2px 5px #131416, inset -2px -2px 5px #303136;
+    --pw-shadow-screen: inset 0 2px 5px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(182, 203, 120, 0.12);
+    --pw-shadow-press: inset 2px 3px 6px #131416, inset -2px -2px 5px #303136;
+    --pw-shadow-paper: 0 12px 18px -12px rgba(0, 0, 0, 0.7);
+    --pw-shadow-paper-hover: 0 16px 22px -12px rgba(0, 0, 0, 0.8);
+    --pw-shadow-badge: 0 18px 22px -12px rgba(0, 0, 0, 0.75);
+    --pw-shadow-popover: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 24px 44px -20px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --pw-shadow-dyed: 0 3px 0 #8E3A18, -3px -3px 8px #34302E, 4px 7px 12px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    --pw-shadow-focus: 0 0 0 3px rgba(240, 122, 72, 0.5);
+    --pw-shadow-error: 0 0 0 3px rgba(244, 122, 72, 0.45);
+    --pw-shadow-field-focus: var(--pw-shadow-field), var(--pw-shadow-focus);
+    --pw-shadow-field-error: var(--pw-shadow-field), var(--pw-shadow-error);
+    --pw-shadow-well-focus: var(--pw-shadow-well), var(--pw-shadow-focus);
+    --pw-shadow-well-error: var(--pw-shadow-well), var(--pw-shadow-error);
+    --pw-shadow-raised-focus: var(--pw-shadow-raised), var(--pw-shadow-focus);
+    --pw-shadow-dyed-focus: var(--pw-shadow-dyed), var(--pw-shadow-focus);
+    --pw-overlay: rgba(10, 11, 13, 0.64);
+    --pw-scrollbar-thumb: rgba(236, 231, 220, 0.2);
+  }
+}
+
+/* 3. Scales & Compatibility Aliases */
+:root {
+  --pw-space-1: 4px;
+  --pw-space-2: 8px;
+  --pw-space-3: 12px;
+  --pw-space-4: 16px;
+  --pw-space-5: 20px;
+  --pw-space-6: 24px;
+  --pw-space-8: 32px;
+  --pw-space-12: 48px;
+  --pw-radius-tag: 8px;
+  --pw-radius-band: 8px;
+  --pw-radius-paper: 12px;
+  --pw-radius-badge: 16px;
+  --pw-radius-control: 16px;
+  --pw-radius-card: 24px;
+  --pw-radius-shell: 28px;
+  --pw-radius-pill: 999px;
+  --pw-control-sm: 36px;
+  --pw-control: 40px;
+  --pw-control-md: 44px;
+  --pw-control-lg: 48px;
+  --pw-icon: 18px;
+  --pw-icon-frame: 24px;
+  --pw-opacity-idle: 0.78;
+  --pw-opacity-disabled: 0.5;
+  --pw-font-sans: "Geist", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --pw-font-mono: "JetBrains Mono", "Noto Sans SC", "SF Mono", SFMono-Regular, ui-monospace, Menlo, Consolas, monospace;
+
+  /* Compatibility mappings for shared semantic helpers */
+  --font-sans: var(--pw-font-sans);
+  --font-serif: var(--pw-font-sans);
+  --font-mono: var(--pw-font-mono);
+  --font-reading: var(--pw-font-sans);
+  font-family: var(--pw-font-sans);
+
+  --app-main-bg: var(--pw-plate);
+  --app-sidebar-bg: var(--pw-shell);
+  --app-body-bg: var(--pw-shell);
+  --app-shell-bg: var(--pw-shell);
+  --app-rail-bg: var(--pw-shell);
+  --chrome: var(--pw-shell);
+  --surface: var(--pw-plate);
+  --surface-strong: var(--pw-raised-top);
+  --surface-muted: var(--pw-well);
+  --surface-inset: var(--pw-well);
+  --message-user-bg: var(--pw-ink);
+  --code-bg: var(--pw-well);
+  --terminal-bg: var(--pw-badge);
+  --terminal-text: var(--pw-badge-ink);
+  --fill-hover: rgba(var(--pw-ink-rgb) / 0.05);
+  --fill-active: rgba(var(--pw-ink-rgb) / 0.09);
+  --segment-track: var(--pw-well);
+  --segment-thumb: var(--pw-raised-top);
+
+  --line: var(--pw-line-shell);
+  --line-soft: var(--pw-line-shell);
+  --line-strong: var(--pw-tick);
+  --line-active: var(--pw-signal);
+
+  --text-strong: var(--pw-ink);
+  --text: var(--pw-ink);
+  --text-soft: var(--pw-ink-2);
+  --text-muted: var(--pw-ink-3);
+  --text-disabled: var(--pw-ink-3);
+
+  --primary: var(--pw-ink);
+  --primary-hover: var(--pw-ink-2);
+  --primary-contrast: var(--pw-ink-on-ink);
+  --accent: var(--pw-signal);
+  --accent-hover: var(--pw-dyed-bottom);
+  --accent-strong: var(--pw-signal);
+  --accent-text: var(--pw-signal-ink);
+  --accent-contrast: var(--pw-dyed-ink);
+  --accent-soft: var(--pw-tint-signal);
+  --accent-soft-hover: var(--pw-tint-signal);
+  --accent-line: var(--pw-signal);
+
+  --danger: var(--pw-status-error);
+  --danger-fill: var(--pw-status-error);
+  --danger-soft: var(--pw-tint-signal);
+  --danger-line: var(--pw-status-error);
+  --danger-contrast: #FFFFFF;
+  --warning: var(--pw-status-pending);
+  --warning-fill: var(--pw-status-pending);
+  --warning-soft: var(--pw-tint-signal);
+  --warning-line: var(--pw-status-pending);
+  --success: var(--pw-status-online);
+  --success-fill: var(--pw-status-online);
+  --success-soft: var(--pw-tint-online);
+  --success-line: var(--pw-status-online);
+  --info: var(--pw-signal-ink);
+
+  --tone-writer: var(--pw-cat-lilac);
+  --tone-writer-soft: var(--pw-paper);
+  --tone-market: var(--pw-cat-slate);
+  --tone-market-soft: var(--pw-paper);
+  --tone-neutral: var(--pw-ink-2);
+  --tone-neutral-soft: var(--pw-well);
+
+  --overlay: var(--pw-overlay);
+  --scrollbar-thumb: var(--pw-scrollbar-thumb);
+  --shadow-color: rgba(0, 0, 0, 0.28);
+  --shadow-card: var(--pw-shadow-paper);
+  --shadow-raised: var(--pw-shadow-raised);
+  --shadow-popover: var(--pw-shadow-popover);
+  --shadow-modal: var(--pw-shadow-popover);
+  --shadow-composer: var(--pw-shadow-field);
+  --focus-ring: var(--pw-shadow-focus);
+
+  --duration-fast: 120ms;
+  --duration-med: 240ms;
+  --ease-out: cubic-bezier(0.25, 1, 0.5, 1);
+  --radius-control: var(--pw-radius-control);
+  --radius-chip: var(--pw-radius-tag);
+  --radius-panel: var(--pw-radius-shell);
+  --radius-popover: var(--pw-radius-card);
+  --radius-bubble: var(--pw-radius-control);
+  --radius-composer: var(--pw-radius-card);
+  --radius-full: var(--pw-radius-pill);
+
+  --titlebar-height: 48px;
+  --rail-width: 68px;
+  --traffic-light-safe: 78px;
+}
+
+/* 4. Type styles */
+.pw-text-display { font-family: var(--pw-font-mono); font-size: 48px; line-height: 48px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.pw-text-numeric { font-family: var(--pw-font-mono); font-size: 28px; line-height: 32px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.pw-text-label { font-family: var(--pw-font-mono); font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; font-variant-numeric: tabular-nums; }
+.pw-text-micro { font-family: var(--pw-font-mono); font-size: 10px; line-height: 16px; font-weight: 500; letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
+.pw-text-title { font-family: var(--pw-font-sans); font-size: 24px; line-height: 32px; font-weight: 700; letter-spacing: 0.06em; }
+.pw-text-heading { font-family: var(--pw-font-sans); font-size: 18px; line-height: 28px; font-weight: 700; }
+.pw-text-button { font-family: var(--pw-font-sans); font-size: 14px; line-height: 20px; font-weight: 600; }
+.pw-text-body { font-family: var(--pw-font-sans); font-size: 14px; line-height: 24px; font-weight: 400; }
+.pw-text-small { font-family: var(--pw-font-sans); font-size: 12px; line-height: 20px; font-weight: 400; }
+
+/* 5. Shapes = meaning (Paperweight v2)
+ * KEY presses · FIELD takes input · TRACK holds a key · SCREEN is read-only · LED reports · PLATE holds.
+ * Only keys are raised, and every key carries a solid bottom edge (--pw-key-edge).
+ * Legacy names stay as aliases: .pw-shell = .pw-plate, .pw-raised = .pw-key, .pw-well = .pw-field, .pw-readout = .pw-screen.
+ */
+.pw-plate,
+.pw-shell {
+  background: var(--pw-plate);
+  color: var(--pw-ink);
+  border-radius: var(--pw-radius-shell);
+  box-shadow: var(--pw-shadow-shell);
+}
+
+/* Floating plate: dialogs, popovers, menus. The only plate that casts a shadow, because it floats. */
+.pw-card-shell,
+.pw-float {
+  background: var(--pw-plate);
+  color: var(--pw-ink);
+  border-radius: var(--pw-radius-card);
+  box-shadow: var(--pw-shadow-popover);
+}
+
+.pw-divider {
+  border: 0;
+  border-top: 1.5px dashed var(--pw-line-shell);
+  margin: 0;
+}
+
+.pw-key,
+.pw-raised {
+  background: linear-gradient(180deg, var(--pw-raised-top), var(--pw-raised-bottom));
+  color: var(--pw-ink);
+  box-shadow: var(--pw-shadow-raised);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease, background 120ms ease, color 120ms ease;
+}
+.pw-key-sm {
+  background: linear-gradient(180deg, var(--pw-raised-top), var(--pw-raised-bottom));
+  color: var(--pw-ink);
+  box-shadow: var(--pw-shadow-raised-sm);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease, background 120ms ease;
+}
+.pw-key:hover:not(:disabled),
+.pw-raised:hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--pw-shadow-raised-hover); }
+.pw-key-sm:hover:not(:disabled) { transform: translateY(-1px); }
+.pw-key:active:not(:disabled),
+.pw-raised:active:not(:disabled),
+.pw-key-sm:active:not(:disabled),
+.pw-key[aria-pressed="true"],
+.pw-raised[aria-pressed="true"],
+.pw-key-sm[aria-pressed="true"],
+.pw-press {
+  transform: translateY(2px);
+  background: var(--pw-well);
+  color: var(--pw-ink);
+  box-shadow: var(--pw-shadow-press);
+}
+.pw-key:focus-visible,
+.pw-raised:focus-visible,
+.pw-key-sm:focus-visible { outline: none; box-shadow: var(--pw-shadow-raised-focus); }
+
+/* Round hardware key (stop / play / pause). */
+.pw-key-round {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.pw-field,
+.pw-well {
+  background: var(--pw-well);
+  color: var(--pw-ink);
+  box-shadow: var(--pw-shadow-field);
+  cursor: text;
+}
+.pw-field:focus-within,
+.pw-well:focus-within { box-shadow: var(--pw-shadow-field-focus); }
+.pw-field[aria-invalid="true"],
+.pw-field:has([aria-invalid="true"]),
+.pw-well[aria-invalid="true"],
+.pw-well:has([aria-invalid="true"]) { box-shadow: var(--pw-shadow-field-error); }
+
+/* Track: the groove a key sits in (segmented base, toggle, slider, checkbox). Not an input by itself. */
+.pw-track {
+  background: var(--pw-well);
+  box-shadow: var(--pw-shadow-well);
+}
+
+.pw-screen,
+.pw-readout {
+  background: var(--pw-screen);
+  color: var(--pw-lcd-ink);
+  box-shadow: var(--pw-shadow-screen);
+  font-family: var(--pw-font-mono);
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--pw-radius-control);
+}
+
+/* Flat inset: code, logs, previews. Content, not a control — no edge, no inner shadow. */
+.pw-inset {
+  background: rgba(var(--pw-ink-rgb) / 0.05);
+  color: var(--pw-ink);
+  border-radius: var(--pw-radius-control);
+}
+
+.pw-dyed {
+  background: linear-gradient(180deg, var(--pw-dyed-top), var(--pw-dyed-bottom));
+  color: var(--pw-dyed-ink);
+  font-weight: 700;
+  box-shadow: var(--pw-shadow-dyed);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.pw-dyed:hover:not(:disabled) { transform: translateY(-1px); }
+.pw-dyed:active:not(:disabled) { transform: translateY(2px); box-shadow: var(--pw-shadow-press); }
+.pw-dyed:focus-visible { outline: none; box-shadow: var(--pw-shadow-dyed-focus); }
+
+.pw-ink-key,
+.pw-ink-button {
+  background: var(--pw-ink);
+  color: var(--pw-ink-on-ink);
+  font-weight: 600;
+  box-shadow: 0 3px 0 rgb(0 0 0 / 0.55), 0 6px 10px -4px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.pw-ink-key:hover:not(:disabled),
+.pw-ink-button:hover:not(:disabled) { transform: translateY(-1px); }
+.pw-ink-key:active:not(:disabled),
+.pw-ink-button:active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
+.pw-ink-key:focus-visible,
+.pw-ink-button:focus-visible { outline: none; box-shadow: 0 3px 0 rgb(0 0 0 / 0.55), var(--pw-shadow-focus); }
+
+.pw-key:disabled,
+.pw-raised:disabled,
+.pw-key-sm:disabled,
+.pw-dyed:disabled,
+.pw-ink-key:disabled,
+.pw-ink-button:disabled,
+[aria-disabled="true"].pw-key,
+[aria-disabled="true"].pw-raised {
+  transform: none;
+  background: var(--pw-plate);
+  color: var(--pw-ink-3);
+  box-shadow: inset 0 0 0 1px var(--pw-line-shell);
+  opacity: var(--pw-opacity-disabled);
+  cursor: not-allowed;
+}
+.pw-field:has(:disabled),
+.pw-well:has(:disabled) { box-shadow: none; opacity: var(--pw-opacity-disabled); cursor: not-allowed; }
+
+/* Link: the only orange text, always underlined or ending in › */
+.pw-link {
+  color: var(--pw-action-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 600;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.pw-link:hover { color: var(--pw-ink); }
+
+/* Shortcut hint: plain mono text, never a keycap (it cannot be pressed). */
+.pw-kbd {
+  font-family: var(--pw-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--pw-ink-3);
+  letter-spacing: 0.02em;
+}
+
+/* List row handle: › appears on hover, keyboard focus and the current row. */
+.pw-row-chevron {
+  font-family: var(--pw-font-mono);
+  font-weight: 800;
+  color: var(--pw-ink-3);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+:is(:hover, :focus-visible, [aria-current]) > .pw-row-chevron,
+:is(:hover, :focus-visible, [aria-current]) > * > .pw-row-chevron { opacity: 1; }
+
+.pw-led {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--pw-tick);
+}
+.pw-led[data-on="true"] { background: var(--pw-signal); box-shadow: 0 0 6px var(--pw-signal); }
+.pw-led[data-state="online"] { background: var(--pw-status-online); }
+.pw-led[data-state="pending"] { background: var(--pw-status-pending); }
+.pw-led[data-state="error"] { background: var(--pw-status-error); }
+.pw-led[data-state="idle"] { background: var(--pw-status-idle); }
+.pw-led[data-state="signal"] { background: var(--pw-signal); box-shadow: 0 0 6px var(--pw-signal); }
+
+/* Tag chip: never clickable — flat, no edge, no inner shadow. */
+.pw-chip-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--pw-radius-tag);
+  background: rgba(var(--pw-ink-rgb) / 0.06);
+  font-family: var(--pw-font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--pw-ink-2);
+}
+
+/* 6. Materials — Crisp Paper & Dark Entity Badge */
+.pw-paper {
+  background: var(--pw-paper);
+  color: var(--pw-paper-ink);
+  border: 1px solid var(--pw-paper-line);
+  border-radius: var(--pw-radius-paper);
+  box-shadow: var(--pw-shadow-paper);
+}
+
+.pw-paper[data-interactive],
+a.pw-paper,
+button.pw-paper { cursor: pointer; transition: transform 160ms ease, box-shadow 160ms ease; }
+.pw-paper[data-interactive]:hover,
+a.pw-paper:hover,
+button.pw-paper:hover { transform: translateY(-2px); box-shadow: var(--pw-shadow-paper-hover); }
+.pw-paper[data-interactive]:focus-visible,
+a.pw-paper:focus-visible,
+button.pw-paper:focus-visible { outline: none; box-shadow: var(--pw-shadow-paper), var(--pw-shadow-focus); }
+
+/* Category bands are solid (本色). Stripes mean "running" only: add .pw-fx-belt while the object runs;
+   waiting, queued and done stay solid. */
+@keyframes pw-belt { to { background-position: 24px 0; } }
+.pw-band-orange { background: var(--pw-cat-orange); --pw-belt-b: var(--pw-cat-orange-2); color: #FFFFFF; border-radius: var(--pw-radius-band); font-weight: 700; }
+.pw-band-olive { background: var(--pw-cat-olive); --pw-belt-b: var(--pw-cat-olive-2); color: #FFFFFF; border-radius: var(--pw-radius-band); font-weight: 700; }
+.pw-band-mustard { background: var(--pw-cat-mustard); --pw-belt-b: var(--pw-cat-mustard-2); color: var(--pw-paper-ink); border-radius: var(--pw-radius-band); font-weight: 700; }
+.pw-band-slate { background: var(--pw-cat-slate); --pw-belt-b: var(--pw-cat-slate-2); color: var(--pw-paper-ink); border-radius: var(--pw-radius-band); font-weight: 700; }
+.pw-band-charcoal { background: var(--pw-cat-charcoal); --pw-belt-b: var(--pw-cat-charcoal-2); color: var(--pw-paper); border-radius: var(--pw-radius-band); font-weight: 700; }
+.pw-band-lilac { background: var(--pw-cat-lilac); --pw-belt-b: var(--pw-cat-lilac-2); color: var(--pw-paper-ink); border-radius: var(--pw-radius-band); font-weight: 700; }
+.pw-fx-belt { background-image: linear-gradient(135deg, var(--pw-belt-b, rgb(255 255 255 / .22)) 25%, transparent 25% 50%, var(--pw-belt-b, rgb(255 255 255 / .22)) 50% 75%, transparent 75%); background-size: 24px 24px; animation: pw-belt 960ms steps(6) infinite; }
+
+.pw-tear {
+  position: relative;
+  border-top: 1.5px dashed var(--pw-paper-line-strong);
+}
+.pw-tear::before,
+.pw-tear::after {
+  content: "";
+  position: absolute;
+  top: -7px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--pw-notch, var(--pw-shell));
+}
+.pw-tear::before { left: -6px; }
+.pw-tear::after { right: -6px; }
+
+.pw-zigzag-bottom {
+  -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 12px 100%;
+  mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 12px 100%;
+}
+.pw-zigzag-top {
+  -webkit-mask: conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) 50% / 12px 100%;
+  mask: conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) 50% / 12px 100%;
+}
+
+.pw-barcode {
+  height: 16px;
+  background: repeating-linear-gradient(90deg, currentColor 0 2px, #0000 2px 4px, currentColor 4px 5px, #0000 5px 8px, currentColor 8px 11px, #0000 11px 12px);
+}
+
+.pw-badge {
+  background: var(--pw-badge);
+  color: var(--pw-badge-ink);
+  border: 1px solid var(--pw-badge-edge);
+  border-radius: var(--pw-radius-badge);
+  box-shadow: var(--pw-shadow-badge);
+}
+.pw-holo {
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--pw-holo-1), var(--pw-holo-2), var(--pw-holo-3), var(--pw-holo-4));
+}
+
+.pw-chip-stat {
+  border: 1px solid var(--pw-paper-line);
+  border-radius: var(--pw-radius-tag);
+  padding: 4px 8px;
+  font-family: var(--pw-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--pw-paper-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-chip-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--pw-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* 7. Accessibility */
+@media (prefers-contrast: more) {
+  .pw-key,
+  .pw-raised,
+  .pw-key-sm,
+  .pw-field,
+  .pw-well,
+  .pw-track,
+  .pw-screen,
+  .pw-readout {
+    outline: 1px solid var(--pw-ink-3);
+    outline-offset: -1px;
+  }
+  :root,
+  [data-theme] {
+    --pw-shadow-focus: 0 0 0 4px var(--pw-signal);
+    --focus-ring: 0 0 0 4px var(--pw-signal);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pw-key,
+  .pw-raised,
+  .pw-key-sm,
+  .pw-dyed,
+  .pw-ink-key,
+  .pw-ink-button,
+  .pw-paper,
+  .pw-row-chevron {
+    transition: none;
+  }
+  .pw-key:hover, .pw-key:active, .pw-raised:hover, .pw-raised:active, .pw-key-sm:hover, .pw-key-sm:active,
+  .pw-dyed:hover, .pw-dyed:active, .pw-ink-key:hover, .pw-ink-key:active, .pw-ink-button:hover, .pw-ink-button:active,
+  .pw-key[aria-pressed="true"], .pw-raised[aria-pressed="true"], .pw-paper:hover {
+    transform: none;
+  }
+  .pw-fx-belt { animation: none; }
+}

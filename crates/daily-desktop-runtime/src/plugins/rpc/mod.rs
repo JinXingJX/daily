@@ -139,6 +139,9 @@ pub(crate) const PLUGIN_RPC_METHODS: &[(&str, RpcMethodSpec)] = &[
     ("agent.session.updateEntry", spec(false)),
     ("agent.session.stop", spec(false)),
     ("agent.session.removeAgentTool", spec(false)),
+    ("board.list", spec(false)),
+    ("board.read", spec(false)),
+    ("board.propose", spec(false)),
 ];
 
 pub(crate) fn rpc_method_spec(method: &str) -> Option<RpcMethodSpec> {
@@ -151,7 +154,7 @@ pub(crate) fn rpc_method_spec(method: &str) -> Option<RpcMethodSpec> {
 #[cfg(all(test, feature = "ts"))]
 mod ts_export {
     use super::PLUGIN_RPC_METHODS;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     /// Writes the RPC method list consumed by the plugin SDK. Run through `npm run gen:protocol`.
     #[test]
@@ -167,11 +170,10 @@ mod ts_export {
              export const PLUGIN_RPC_METHODS = [\n{names}\n] as const;\n\n\
              export type PluginRpcMethod = (typeof PLUGIN_RPC_METHODS)[number];\n"
         );
-        std::fs::write(
-            app_root.join("packages/plugin-sdk/src/methods.generated.ts"),
-            source,
-        )
-        .unwrap();
+        let output = std::env::var_os("DAILY_PLUGIN_METHODS_EXPORT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| app_root.join("packages/plugin-sdk/src/methods.generated.ts"));
+        std::fs::write(output, source).unwrap();
     }
 }
 
@@ -250,7 +252,8 @@ pub(crate) async fn dispatch_plugin_host_rpc(
             .rpc(&plugin_id, method, input.payload)
             .map_err(CoreError::from)?;
         if matches!(method, "tasks.update" | "tasks.finish" | "tasks.claim")
-            && (result["kind"] == "daily.capability" || result["task"]["kind"] == "daily.capability")
+            && (result["kind"] == "daily.capability"
+                || result["task"]["kind"] == "daily.capability")
         {
             if let Some(emit) = emit {
                 let _ = emit("capabilities://changed", json!({}));
@@ -258,10 +261,17 @@ pub(crate) async fn dispatch_plugin_host_rpc(
         }
         if method == "tasks.claim" && result["task"]["kind"] == "daily.capability" {
             if let Err(error) = crate::capabilities::verify_claim(state, &plugin_id, &result) {
-                state.tasks.rpc(&plugin_id, "tasks.finish", json!({
-                    "taskId":result["task"]["id"], "leaseToken":result["leaseToken"],
-                    "status":"failed", "error":error
-                })).map_err(CoreError::from)?;
+                state
+                    .tasks
+                    .rpc(
+                        &plugin_id,
+                        "tasks.finish",
+                        json!({
+                            "taskId":result["task"]["id"], "leaseToken":result["leaseToken"],
+                            "status":"failed", "error":error
+                        }),
+                    )
+                    .map_err(CoreError::from)?;
                 result = Value::Null;
             }
         }
@@ -269,6 +279,7 @@ pub(crate) async fn dispatch_plugin_host_rpc(
     }
 
     let root = state.project_root.as_path();
+    let board_emit = emit.clone();
     let progress = emit.and_then(|emit| {
         let stream_id = input.payload.get("streamId")?.as_str()?;
         (!stream_id.is_empty() && stream_id.len() <= 128)
@@ -330,6 +341,9 @@ pub(crate) async fn dispatch_plugin_host_rpc(
         "workspace.writeText" => plugin_workspace_write_text(root, payload),
         "workspace.ensureDir" => plugin_workspace_ensure_dir(root, payload),
         "workspace.removeFile" => plugin_workspace_remove_file(root, payload),
+        "board.list" => crate::boards::list(root),
+        "board.read" => crate::boards::get(root, payload),
+        "board.propose" => crate::boards::propose_from_rpc(root, &plugin_id, payload, board_emit),
         "workspace.copyFromPluginFiles" => {
             plugin_workspace_copy_from_plugin_files(root, &plugin_id, payload)
         }

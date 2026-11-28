@@ -1,30 +1,27 @@
 # Architecture
 
-Daily uses an Electron main process, a sandboxed React UI renderer, a Rust sidecar (`daily-app-server`). Rust owns agent/model requests, task scheduling, settings, and persistence. Plugin modules share the app renderer; activation owns background work and lazily opened Shadow DOM views. The Electron main process owns windows and transport.
+GPUI owns a registry of workspace processes. Windows on the same canonical
+workspace attach to the same Rust sidecar and select their own conversations.
+The workspace sidecar owns agent requests, plugins, task scheduling, settings,
+and persistence. A separate process owns the workspace's PTYs.
 
 ```text
-React renderer + trusted plugin ES modules (Shadow DOM views, no Node.js)
-        │ direct host API → window.dailyDesktop (contextBridge)
-        ▼
-Electron main ── validates IPC sender frames, owns windows, supervises sidecars
-        │ newline-delimited JSON over stdio (protocol v1, bounded frames)
-        ▼
-daily-app-server ── correlates requests/responses, forwards runtime events
-        ▼
-daily-desktop-runtime ── desktop commands · plugins · settings · state · SDK compatibility facade
-        ├── daily-agent-core ── model contract · loop · tools · transcript · compaction · sub-agents
-        └── daily-agent-providers ── HTTP/native protocols ──▶ daily-agent-core
+GPUI windows ──▶ workspace registry
+                   ├── JSONL ──▶ daily-app-server (workspace)
+                   │               └── daily-desktop-runtime
+                   │                   ├── daily-agent-core
+                   │                   └── daily-agent-providers
+                   └── JSONL ──▶ daily-app-server --terminal-worker
 ```
 
 ## Repository map
 
 | Path | Responsibility |
 | --- | --- |
-| `electron/main/` | `workspaceManager.ts` (windows, sidecar lifecycle, close/quit checks), `sidecar.ts` (JSONL client), `ipc.ts` (fixed `daily:*` IPC surface), `menu.ts`, `security.ts`, `windowState.ts`, `i18n.ts` |
-| `electron/preload/` | The narrow `window.dailyDesktop` API exposed through `contextBridge` |
-| `electron/shared/` | IPC contracts; `commands.generated.ts` is generated from Rust |
-| `src/` | Renderer. `App.tsx` shell, `app/` routes, chrome and hooks, `features/` (chat, settings, plugins, workspace), `i18n/` catalogs, `generated/protocol/` wire types from Rust |
-| `packages/plugin-sdk/` | `@daily/plugin-sdk`: `definePlugin`, `dailyHost`, direct host API transport (`host.ts`), the generated RPC method list, and runtime text localization |
+| `crates/daily-desktop-gpui/` | Native windows, project terminals, settings, workspace views and sidecar client |
+| `crates/daily-app-protocol/` | Shared request and response frames, protocol version and frame reader |
+| `packages/native-plugin-sdk/` | WIT contract for native extension components |
+| `packages/plugin-sdk/` | Compatibility SDK for external TypeScript plugin projects and the generated RPC method list |
 | `crates/daily-app-server/` | Stdio protocol server |
 | `crates/daily-desktop-runtime/src/tasks.rs` | SQLite task queue, leases, checkpoints, ordered events and operation results |
 | `crates/daily-agent-core/` | Standalone SDK: model interface, loop, async tools, transcripts, compaction, events, budgets, sub-agents and pause/resume state; no HTTP or desktop dependency |
@@ -34,29 +31,31 @@ daily-desktop-runtime ── desktop commands · plugins · settings · state ·
 
 ## Process model
 
-Each workspace has one app renderer and one Rust sidecar. Plugin modules are imported once, with `activate(host)` owning background work. Views mount on first open and stay mounted, hidden when inactive. Theme and visibility updates reach the existing view without a reload. Disabling or reloading a plugin runs cleanup and removes its views. There is no iframe or extra background BrowserWindow.
+The registry starts `daily-app-server --project-root <canonical path>` once per
+workspace. A separate workspace lock excludes a second writer. Closing a window
+releases its subscriptions and leaves both processes available while the
+application runs. On application quit, GPUI asks the processes to shut down.
+A failed workspace sidecar can be restarted while the terminal worker and its
+PTYs remain alive. Reopening a terminal loads its bounded scrollback and
+continues receiving bytes by offset.
 
-Plugins share the renderer's event loop and DOM access. Shadow DOM isolates styles only. They receive the typed host API directly; storage, model and task operations still use the existing Electron/Rust transport. Node integration remains disabled.
+GPUI saves window bounds and workspace paths to `gpui-window-state.json`. The first launch can import the existing window and preference files. Session, plugin and settings data continue to live in the workspace's `.daily/` directory.
 
-The task center reads workspace-owned snapshots. Task state and checkpoints live
-in `.daily/tasks.sqlite3`; an interrupted attempt requires explicit continuation.
-External operations are journaled before dispatch and their results survive the
-loss of a worker. See [Durable plugin tasks](task-runtime.md).
+The task inbox reads durable snapshots from `.daily/tasks.sqlite3`. An interrupted attempt requires explicit continuation. External operations are journaled before dispatch and their results survive the loss of a worker. See [Durable plugin tasks](task-runtime.md).
 
-- Each workspace window owns one sidecar, started with `--project-root <canonical path>`. Opening the same folder again focuses the existing window.
-- The sidecar prints a `ready` frame with the protocol version and canonical root; Electron refuses a mismatch.
-- An unexpected sidecar exit restarts it once; a second failure within a minute shows a retry banner.
-- Closing a window or quitting asks for confirmation while a chat turn or a plugin model/agent run is in progress, or a plugin reports unsaved changes (`host.setDirty`).
+## Projects and Git checkouts
+
+A registered project uses its original directory by default. A Worktree session
+creates a linked checkout and a dedicated branch under workspace management.
+Additional sessions can bind to the same checkout without sharing their
+transcripts. Agent working directories, file inspection, and Git diff use the
+bound checkout. A Git subdirectory registered as a project retains its relative
+location in the new worktree. Session and project removal leave Git worktree
+files and branches available for explicit cleanup.
 
 ## Generated contracts
 
-Rust is the source of truth for the wire format. `npm run gen:protocol` runs the `ts`-feature exports in `daily-desktop-runtime`, including explicit shared-type exports in `protocol_exports.rs` (dependency test functions are not run), and writes:
-
-- `src/generated/protocol/*.ts` — one file per serialized Rust type (via `ts-rs`);
-- `electron/shared/commands.generated.ts` — the IPC allowlist, from the `desktop_commands!` table;
-- `packages/plugin-sdk/src/methods.generated.ts` — plugin RPC methods, from `PLUGIN_RPC_METHODS`.
-
-`npm run check:protocol` (part of `npm test`) fails when any of them is stale. A renderer test also checks that the SDK bridge exposes exactly the generated RPC methods.
+Rust is the source of truth for the wire format. `desktop_commands!` declares the dispatcher and the public Rust command list. `npm run gen:protocol` regenerates the TypeScript SDK's RPC method list from `PLUGIN_RPC_METHODS`. Run `npm run check:protocol` to verify it. Optional TypeScript wire bindings go into `target/protocol/` when explicitly exporting them with the Rust `ts` feature.
 
 ## Agent runtime
 
@@ -84,47 +83,40 @@ The SDK CI job tests default features on Linux, macOS and Windows. `npm run pack
 ### Chat turns
 
 - `run_session_turn` queues the turn and returns immediately; the turn runs on a background task and streams `turn_delta` events. Up to `MAX_CONCURRENT_TURNS` (4) sessions per workspace run at once; each session runs one turn at a time.
-- Main chat runs the workspace router. It discovers enabled plugin roles and configured specialists through the worker directory. Direct worker conversations use a plugin-scoped agent session.
-- Before and after hooks run other agents serially or in parallel; their output is attached to the turn.
+- Main chat runs the workspace Router. Its durable inbox serializes requests and Worker receipts for each conversation. It discovers plugin Workers and configured specialists through the worker directory.
+- Before and after hooks run one bounded model round per configured hook, serially or in parallel. Their output is attached to the turn.
 - Durable events persist the session atomically; stream chunks only update memory and the UI. On restart, turns that were running are marked failed and can continue from their checkpoint.
 - Stopping a turn aborts its task at the next await point and records it as stopped; it can continue later.
 - History: earlier messages are replayed newest first within a token budget; older ones are folded into a summary saved with the session. The running turn's own messages are not replayed.
 
 ## Plugins
 
-Plugins are installed per workspace (`.daily/plugins.json`). Built-in plugins render inline cards (chart, weather, hook reports); local plugins contribute module views, renderers, agent tool hints, and event view parsers.
+Plugins are installed per workspace (`.daily/plugins.json`). GPUI provides native workbenches for Writer, Timeline, Journal and Short Drama. These use the original plugin IDs and storage. Installable extensions provide WebAssembly components with declared views, task kinds and agent tools.
 
-- **Views** mount into Shadow DOM in the app renderer. A plugin has one activation and any number of lazily opened, retained views. Background handlers live in activation; visibility callbacks pause UI-only work.
+- **Views** are rendered by GPUI from declarative components. The sidecar activates extensions and handles their background dispatch independently of views.
 - **Host API**: every call is a plugin RPC dispatched by `plugins/rpc/mod.rs`. There is no per-capability permission system: an enabled plugin can call every method, so plugins are trusted code. The host still enforces enablement, path sandboxing, payload and collection limits, atomic writes, and the network guard.
 - **Agent APIs**: `agent.run` (compact prompt/context run on a configured agent) and `agent.task.*` (structured tasks with system/user/final prompts, context blocks, dynamic tools, sub-agents, and limits). Tasks can be linked to a host-owned agent session (`agent.session.*`), which keeps conversation history, run records, and compaction summaries. Pending runs live in `.daily/plugin-agent-runs/` and `.daily/plugin-agent-task-runs/`, bound to the plugin that created them.
 - **Storage**: `storage.*` keeps small JSON values per plugin with atomic compare-and-swap; `plugin.files.*` is a private folder under `.daily/plugin-files/<plugin>/`; `workspace.*` reads and writes workspace files outside `.daily`.
 - **Network**: `network.fetch` allows only public HTTP(S) targets, re-resolves DNS on every redirect, ignores system proxies, rejects credentials in URLs and unsafe headers, strips credentials on cross-origin redirects, and caps responses at 2 MiB.
-- **Development plugins** must be installed from an absolute path, and their dev server URL must be `localhost`, `127.0.0.1`, or `[::1]`, so a cloned repository cannot point the app at code it ships or hosts remotely.
+- **Installation** validates the selected manifest, its relative Wasm entry and the component ABI before enabling the extension.
 
-See [plugin-development.md](plugin-development.md) for the manifest and SDK.
+See the [native extension SDK](../packages/native-plugin-sdk) for the manifest and WIT contract.
 
-### Plugin tools and object conversations
+### Router and plugin Workers
 
-The workspace uses one main agent for new conversations. It discovers domain guidance in the Prompt template library and calls the enabled plugins' tool definitions directly. A plugin owns its files, validation and writes. The host associates each conversation with an optional plugin object, so a follow-up can act on the saved entry, selected chapter or scene.
+The Router dispatches plugin work through host tools. A plugin that declares tools or Skills gets a Worker with its own transcript and the plugin's capability set. A Worker can inherit the source conversation's Harness and model or use a per-plugin override. The runtime keys scoped conversations by plugin, exact object and source conversation, such as a journal entry, chapter or scene.
 
-The main agent can define a scoped child through the existing Agent Core delegation API. It supplies the child's instructions, tool IDs and exact object references. The child inherits the run budget and can use only its bound tools. Delegated writes need a grant from the user for the tool and target in that turn. Tool arguments, authorization and results are checked in the host.
+Daily Native binds plugin tools in-process. ACP renders the same capability set over Daily MCP for Claude Code, Codex and Antigravity. Each Worker can list and read its bound Skills, ask for clarification and await scoped approval. The host validates requests and queues tool invocations against the plugin's existing handlers. Pending Native calls resume from a Core checkpoint. Pending ACP calls release the external process and start a new turn segment using the stored result.
 
-The task queue delivers ordinary tool results back to the original core checkpoint and call ID. A long workflow returns a task ID and keeps its status in the originating conversation. Completed domain results may point to a plugin view and object. The renderer follows that reference inside the existing retained view.
-
-Journal, Writer, Short Drama Studio and Trading Timeline register native tools and templates on activation. Legacy worker threads and queued tasks still use the compatibility API. Plugin-specific schedules and long production workflows use the same durable task storage.
+Worker tasks, tool calls and Router receipts are durable. Worker and plugin tool leases have separate capacity limits. Domain results can reference a plugin view and object. The compatibility API continues to serve legacy Worker threads, scheduled plugin work and existing plugin agent tasks.
 
 ## Settings and providers
 
 Settings merge user, project, and local scopes (local wins). Provider configurations (`auth.configs`: endpoint, key, Codex folder) are only read from user and local scopes. Each provider configuration resolves its own key from `apiKeyEnv`, `apiKey`, or the provider's conventional environment variable. See [settings.md](settings.md).
 
-## Localization
-
-The renderer uses English strings as message keys (`t("Retry")`) with a typed Chinese catalog in `src/i18n/zh-CN.ts`; changing the language remounts the app. Rust emits English for event views, runtime status, and errors; `localizeHostText` in the SDK translates the runtime's templates for the host and plugins. Electron menus and dialogs follow the system language (`electron/main/i18n.ts`).
-
 ## Security boundaries
 
-- Renderers run with context isolation, sandboxing, no Node.js, no webviews, and a strict CSP. IPC accepts only the main frame of a registered window, and only allowlisted commands.
-- Plugin frames are sandboxed; capabilities are host RPCs validated in Rust.
+- WebAssembly components run with memory and fuel limits. Each imported host call is scoped to the installed plugin and validated in Rust.
 - Workspace and plugin paths reject absolute paths, traversal, symlink escapes, and `.daily`.
 - State and settings writes are atomic; files, frames, and collections have explicit size limits; malformed workspace files are rejected before use.
 

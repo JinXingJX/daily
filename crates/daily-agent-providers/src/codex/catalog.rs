@@ -202,11 +202,11 @@ mod tests {
       "fetched_at": "2026-10-08T00:00:00Z",
       "models": [
         {"slug": "beta", "visibility": "list", "priority": 2,
-         "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}]},
+         "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}, {"effort": "turbo"}]},
         {"slug": "hidden", "visibility": "hide", "priority": 0,
          "supported_reasoning_levels": [{"effort": "low"}]},
         {"slug": "alpha", "visibility": "list", "priority": 1,
-         "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "xhigh"}]}
+         "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "xhigh"}, {"effort": "ultra"}]}
       ]
     }"#;
 
@@ -217,7 +217,15 @@ mod tests {
 
         assert_eq!(
             catalog.models,
-            ["alpha", "alpha-medium", "alpha-xhigh", "beta", "beta-low"]
+            [
+                "alpha",
+                "alpha-medium",
+                "alpha-xhigh",
+                "alpha-ultra",
+                "beta",
+                "beta-low",
+                "beta-max"
+            ]
         );
         assert_eq!(catalog.default_model.as_deref(), Some("alpha"));
     }
@@ -225,18 +233,18 @@ mod tests {
     #[test]
     fn config_defaults_select_model_and_supported_effort() {
         let defaults = parse_config_defaults(
-            "# comment\nmodel = \"beta\"\nmodel_reasoning_effort = 'low' # inline\n\n[projects.\"/x\"]\nmodel = \"ignored\"\n",
+            "# comment\nmodel = \"beta\"\nmodel_reasoning_effort = 'max' # inline\n\n[projects.\"/x\"]\nmodel = \"ignored\"\n",
         );
         let catalog = build_catalog(parse_models_cache(CACHE).unwrap(), defaults).unwrap();
 
-        assert_eq!(catalog.default_model.as_deref(), Some("beta-low"));
+        assert_eq!(catalog.default_model.as_deref(), Some("beta-max"));
     }
 
     #[test]
     fn unsupported_effort_falls_back_to_bare_model() {
         let defaults = CodexConfigDefaults {
             model: Some("beta".into()),
-            reasoning_effort: Some("xhigh".into()),
+            reasoning_effort: Some("turbo".into()),
         };
         let catalog = build_catalog(parse_models_cache(CACHE).unwrap(), defaults).unwrap();
 

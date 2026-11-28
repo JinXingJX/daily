@@ -7,35 +7,45 @@ pub const DEFAULT_CODEX_URL: &str = "https://chatgpt.com/backend-api/codex";
 pub const DEFAULT_OPENAI_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_ANTHROPIC_URL: &str = "https://api.anthropic.com/v1";
 pub const DEFAULT_GEMINI_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
-pub const DEFAULT_CODEX_MODEL: &str = "gpt-5.5";
+pub const DEFAULT_CODEX_MODEL: &str = "gpt-6.2-sol";
 pub const DEFAULT_CODEX_MODEL_SLUGS: &[&str] = &[
-    "gpt-5.5",
-    "gpt-5.4",
-    "gpt-5.4-mini",
-    "gpt-5.3-codex",
-    "gpt-5.2",
-    "codex-auto-review",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
 ];
-pub const DEFAULT_CODEX_REASONING_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+pub const DEFAULT_CODEX_REASONING_EFFORTS: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
 pub const DEFAULT_CODEX_MODELS: &[&str] = &[
-    "gpt-5.5",
-    "gpt-5.5-low",
-    "gpt-5.5-medium",
-    "gpt-5.5-high",
-    "gpt-5.5-xhigh",
-    "gpt-5.4",
-    "gpt-5.4-low",
-    "gpt-5.4-medium",
-    "gpt-5.4-high",
-    "gpt-5.4-xhigh",
-    "gpt-5.4-mini",
-    "gpt-5.4-mini-low",
-    "gpt-5.4-mini-medium",
-    "gpt-5.4-mini-high",
-    "gpt-5.4-mini-xhigh",
-    "gpt-5.3-codex",
-    "gpt-5.2",
-    "codex-auto-review",
+    "gpt-6.2-sol",
+    "gpt-6.2-sol-low",
+    "gpt-6.2-sol-medium",
+    "gpt-6.2-sol-high",
+    "gpt-6.2-sol-xhigh",
+    "gpt-6.2-sol-max",
+    "gpt-6.2-sol-ultra",
+    "gpt-6.2-astra",
+    "gpt-6.2-astra-low",
+    "gpt-6.2-astra-medium",
+    "gpt-6.2-astra-high",
+    "gpt-6.2-astra-xhigh",
+    "gpt-6.2-astra-max",
+    "gpt-6.2-astra-ultra",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
 ];
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

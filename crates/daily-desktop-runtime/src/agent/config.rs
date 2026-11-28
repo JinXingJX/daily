@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-const DEFAULT_SYSTEM_PROMPT: &str = r#"You are a local desktop agent inside the Daily Electron app.
+const DEFAULT_SYSTEM_PROMPT: &str = r#"You are a local desktop agent inside Daily.
 Use the available tools when they reduce uncertainty or improve the answer.
 Keep rationales short and concrete."#;
 

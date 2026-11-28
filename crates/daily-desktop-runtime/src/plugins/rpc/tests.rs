@@ -4,7 +4,10 @@ use crate::limits::{
     FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES,
 };
 use crate::net::ssrf::{is_blocked_network_ip, validate_plugin_network_url};
-use crate::plugins::rpc::files::{plugin_file_read_base64, plugin_file_write_base64};
+use crate::plugins::rpc::files::{
+    plugin_file_read_base64, plugin_file_read_text, plugin_file_write_base64,
+    plugin_file_write_text,
+};
 use crate::plugins::rpc::plugin_rpc_payload_limit;
 use crate::plugins::rpc::storage::{plugin_storage_compare_and_swap, read_plugin_storage};
 use crate::plugins::rpc::workspace::plugin_workspace_copy_from_plugin_files;
@@ -79,6 +82,36 @@ fn file_write_rpc_payloads_use_larger_limit() {
         plugin_rpc_payload_limit("workspace.writeText"),
         FILE_WRITE_PLUGIN_RPC_PAYLOAD_LIMIT_BYTES
     );
+}
+
+#[test]
+fn optional_plugin_text_distinguishes_empty_files_from_missing_files() {
+    let root = std::env::temp_dir().join(format!("daily-optional-text-{}", unique_stamp()));
+    fs::create_dir_all(&root).unwrap();
+    let optional = json!({"path": "chapters/intro.md", "allowMissing": true});
+    let required = json!({"path": "chapters/intro.md"});
+    assert!(plugin_file_read_text(&root, "test.plugin", required).is_err());
+    assert_eq!(
+        plugin_file_read_text(&root, "test.plugin", optional.clone()).unwrap(),
+        json!({"content": null})
+    );
+    plugin_file_write_text(
+        &root,
+        "test.plugin",
+        json!({"path": "chapters/intro.md", "content": ""}),
+    )
+    .unwrap();
+    assert_eq!(
+        plugin_file_read_text(&root, "test.plugin", optional).unwrap(),
+        json!({"content": ""})
+    );
+    assert!(plugin_file_read_text(
+        &root,
+        "test.plugin",
+        json!({"path": "../secret", "allowMissing": true})
+    )
+    .is_err());
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

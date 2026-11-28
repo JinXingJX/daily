@@ -1,10 +1,11 @@
 use super::{
-    canonical_plugin_id, canonical_plugin_ids, APP_DIR_NAME, BUILTIN_AGENT_HOOKS_ID,
-    BUILTIN_CHART_ID, BUILTIN_WEATHER_ID, MAX_PLUGIN_CONFIG_BYTES, PLUGINS_FILE_NAME,
+    canonical_plugin_id, canonical_plugin_ids, APP_DIR_NAME, MAX_PLUGIN_CONFIG_BYTES,
+    PLUGINS_FILE_NAME,
 };
 use crate::fs_utils::{atomic_write, read_limited_utf8};
 use crate::plugins::builtin::{
-    base_manifest, is_builtin_plugin, known_plugin_ids, marketplace_registry, push_unique,
+    base_manifest, builtin_ids, is_builtin_plugin, known_plugin_ids, marketplace_registry,
+    push_unique,
 };
 use crate::plugins::manifest::{
     normalize_manifest_path, read_dev_manifest, runtime_error_manifest,
@@ -117,7 +118,7 @@ impl PluginState {
 
         for dev_plugin in &self.dev_plugins {
             let plugin_id = canonical_plugin_id(&dev_plugin.plugin_id);
-            if !self.is_installed(&plugin_id) {
+            if is_builtin_plugin(&plugin_id) || !self.is_installed(&plugin_id) {
                 continue;
             }
             match self.load_dev_manifest(dev_plugin) {
@@ -284,6 +285,19 @@ impl PluginState {
             .map(|item| PathBuf::from(&item.manifest_path))
     }
 
+    pub fn plugin_root_dir(&self, plugin_id: &str) -> Option<PathBuf> {
+        let manifest_path = self.local_dev_manifest_path(plugin_id)?;
+        let manifest_dir = manifest_path.parent()?;
+        if manifest_dir.file_name().and_then(|name| name.to_str()) == Some(".daily-plugin") {
+            manifest_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .or_else(|| Some(manifest_dir.to_path_buf()))
+        } else {
+            Some(manifest_dir.to_path_buf())
+        }
+    }
+
     pub(crate) fn is_installed(&self, plugin_id: &str) -> bool {
         self.installed_plugin_ids
             .iter()
@@ -345,7 +359,7 @@ impl PluginState {
     }
 
     pub(crate) fn ensure_builtin_plugins(&mut self, enable_missing: bool) {
-        for plugin_id in [BUILTIN_CHART_ID, BUILTIN_WEATHER_ID, BUILTIN_AGENT_HOOKS_ID] {
+        for plugin_id in builtin_ids() {
             let was_installed = self.is_installed(plugin_id);
             push_unique(&mut self.installed_plugin_ids, plugin_id.to_string());
             if enable_missing || !was_installed {

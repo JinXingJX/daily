@@ -1,10 +1,11 @@
 use super::event_views::apply_event_view_parsers;
 use super::types::{
-    DecisionStep, DialogueMessage, MemoryKind, MessageRole, PendingAsyncToolState, TurnCheckpoint,
-    TurnDelta, TurnPatch, TurnStatus,
+    AcpSessionStart, DecisionStep, DialogueMessage, MemoryKind, MessageRole, PendingAsyncToolState,
+    TurnCheckpoint, TurnDelta, TurnPatch, TurnStatus,
 };
 use crate::agent::AgentConfig;
 use crate::model::{ModelConfig, ModelProviderKind, ModelUsage};
+use crate::runtime::events::build_turn_delta as turn_delta;
 use crate::settings::SettingsView;
 use crate::state::AppState;
 
@@ -18,6 +19,11 @@ pub enum AgentEvent {
     TurnStarted {
         session_id: u64,
         turn_id: u64,
+    },
+    AcpSessionOpened {
+        session_id: u64,
+        turn_id: u64,
+        start: AcpSessionStart,
     },
     ModelRequestStarted {
         checkpoint: Option<TurnCheckpoint>,
@@ -130,6 +136,23 @@ pub fn apply_event_delta(state: &mut AppState, event: AgentEvent) -> Option<Turn
                     strategy: Some(strategy),
                     clear_pending_async_tool: true,
                     event_view_patches,
+                    ..TurnPatch::default()
+                },
+                Vec::new(),
+            ))
+        }
+        AgentEvent::AcpSessionOpened {
+            session_id,
+            turn_id,
+            start,
+        } => {
+            state.turn_mut(session_id, turn_id)?.acp_session_start = Some(start);
+            Some(turn_delta(
+                state,
+                session_id,
+                turn_id,
+                TurnPatch {
+                    acp_session_start: Some(start),
                     ..TurnPatch::default()
                 },
                 Vec::new(),
@@ -557,24 +580,6 @@ pub fn apply_event_delta(state: &mut AppState, event: AgentEvent) -> Option<Turn
                 vec![message],
             ))
         }
-    }
-}
-
-fn turn_delta(
-    state: &AppState,
-    session_id: u64,
-    turn_id: u64,
-    turn_patch: TurnPatch,
-    message_appends: Vec<DialogueMessage>,
-) -> TurnDelta {
-    TurnDelta {
-        session_id,
-        turn_id,
-        active_session_id: state.active_session_id,
-        runtime: state.runtime_view(),
-        session_updated_at: state.session(session_id).map(|session| session.updated_at),
-        message_appends,
-        turn_patch,
     }
 }
 

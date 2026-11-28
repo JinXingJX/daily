@@ -66,6 +66,9 @@ export const PLUGIN_RPC_METHODS = [
   "agent.session.updateEntry",
   "agent.session.stop",
   "agent.session.removeAgentTool",
+  "board.list",
+  "board.read",
+  "board.propose",
 ] as const;
 
 export type PluginRpcMethod = (typeof PLUGIN_RPC_METHODS)[number];

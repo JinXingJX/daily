@@ -6,7 +6,7 @@ no defects.
 
 ## Repository boundaries
 
-- `daily` contains the Electron app, Rust workspace and shared TypeScript plugin SDK.
+- `daily` contains the GPUI app, Rust workspace and plugin SDKs.
 - `daily-agent-core` is independent of HTTP, desktop state, plugins and SQLite.
 - `daily-agent-providers` depends on Core and owns model transports. Subscription
   login support is behind its optional `login` feature.

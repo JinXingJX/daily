@@ -1,6 +1,10 @@
 //! Codex ChatGPT login: auth.json loading, token refresh and persistence.
 
 use super::*;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_AUTH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub(super) struct CodexAuthSnapshot {
@@ -10,6 +14,8 @@ pub(super) struct CodexAuthSnapshot {
     pub(super) access_token: String,
     pub(super) refresh_token: String,
     pub(super) id_token: Option<String>,
+    pub(super) oauth_issuer: Option<String>,
+    pub(super) oauth_client_id: Option<String>,
     pub(super) email: Option<String>,
     pub(super) account_id: Option<String>,
     pub(super) plan_type: Option<String>,
@@ -143,6 +149,9 @@ pub(super) fn load_codex_auth(codex_home: Option<&str>) -> Result<CodexAuthSnaps
     })?;
     let refresh_token = token_field(tokens, "refresh_token").unwrap_or_default();
     let id_token = token_field(tokens, "id_token");
+    let provenance = tokens.get("oauth_provenance").and_then(Value::as_object);
+    let oauth_issuer = provenance.and_then(|map| token_field(map, "issuer"));
+    let oauth_client_id = provenance.and_then(|map| token_field(map, "client_id"));
     let claims = id_token
         .as_deref()
         .and_then(decode_chatgpt_claims)
@@ -156,6 +165,8 @@ pub(super) fn load_codex_auth(codex_home: Option<&str>) -> Result<CodexAuthSnaps
         access_token,
         refresh_token,
         id_token,
+        oauth_issuer,
+        oauth_client_id,
         email: claims.email,
         account_id,
         plan_type: claims.plan_type,
@@ -174,12 +185,13 @@ pub(super) async fn refresh_codex_auth(
         ));
     }
 
-    let endpoint = std::env::var("CODEX_REFRESH_TOKEN_URL_OVERRIDE")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| CODEX_REFRESH_TOKEN_URL.to_string());
+    let endpoint = refresh_token_endpoint(auth.oauth_issuer.as_deref());
+    let client_id = auth
+        .oauth_client_id
+        .as_deref()
+        .unwrap_or(CODEX_OAUTH_CLIENT_ID);
     let body = json!({
-        "client_id": CODEX_OAUTH_CLIENT_ID,
+        "client_id": client_id,
         "grant_type": "refresh_token",
         "refresh_token": auth.refresh_token,
     });
@@ -261,6 +273,7 @@ pub(super) async fn refresh_codex_auth(
         if let Some(account_id) = account_id.as_deref() {
             tokens.insert("account_id".into(), Value::String(account_id.to_string()));
         }
+        document.insert("last_refresh".into(), Value::String(format_rfc3339_utc_now()));
     }
 
     persist_codex_auth(&auth.path, &auth.document)?;
@@ -305,36 +318,108 @@ pub(super) fn home_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "Failed to resolve the user home directory for Codex auth.".into())
 }
 
-pub(super) fn persist_codex_auth(path: &PathBuf, document: &Value) -> Result<(), String> {
+pub(super) fn refresh_token_endpoint(oauth_issuer: Option<&str>) -> String {
+    if let Ok(value) = std::env::var("CODEX_REFRESH_TOKEN_URL_OVERRIDE") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return value.to_string();
+        }
+    }
+    if let Some(issuer) = oauth_issuer.map(str::trim).filter(|value| !value.is_empty()) {
+        if issuer.starts_with("https://") || issuer.starts_with("http://") {
+            return format!("{}/oauth/token", issuer.trim_end_matches('/'));
+        }
+    }
+    CODEX_REFRESH_TOKEN_URL.to_string()
+}
+
+pub(super) fn format_rfc3339_utc_now() -> String {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format_rfc3339_utc(duration.as_secs(), duration.subsec_nanos())
+}
+
+pub(super) fn format_rfc3339_utc(secs: u64, nanos: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem_secs = (secs % 86_400) as u32;
+    let hour = rem_secs / 3_600;
+    let minute = (rem_secs % 3_600) / 60;
+    let second = rem_secs % 60;
+    let micros = nanos.min(999_999_999) / 1_000;
+
+    // Howard Hinnant's civil_from_days algorithm (days since 1970-01-01).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(m <= 2);
+
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{micros:06}Z")
+}
+
+pub(super) fn persist_codex_auth(path: &Path, document: &Value) -> Result<(), String> {
     let serialized = serde_json::to_string_pretty(document)
         .map_err(|error| format!("Failed to serialize Codex auth file: {error}"))?;
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        options.mode(0o600);
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stamp = TEMP_AUTH_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".auth.json.daily-tmp-{}-{stamp}",
+        std::process::id()
+    ));
+
+    let write_result = (|| -> Result<(), String> {
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp_path).map_err(|error| {
+            format!(
+                "Failed to open temporary Codex auth file {}: {error}",
+                tmp_path.display()
+            )
+        })?;
+        file.write_all(serialized.as_bytes()).map_err(|error| {
+            format!(
+                "Failed to write Codex auth file {}: {error}",
+                tmp_path.display()
+            )
+        })?;
+        file.write_all(b"\n").map_err(|error| {
+            format!(
+                "Failed to write Codex auth file {}: {error}",
+                tmp_path.display()
+            )
+        })?;
+        file.flush().map_err(|error| {
+            format!(
+                "Failed to flush Codex auth file {}: {error}",
+                tmp_path.display()
+            )
+        })?;
+        fs::rename(&tmp_path, path).map_err(|error| {
+            format!(
+                "Failed to replace Codex auth file {}: {error}",
+                path.display()
+            )
+        })?;
+        Ok(())
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
     }
-    let mut file = options
-        .open(path)
-        .map_err(|error| format!("Failed to open Codex auth file {}: {error}", path.display()))?;
-    file.write_all(serialized.as_bytes()).map_err(|error| {
-        format!(
-            "Failed to write Codex auth file {}: {error}",
-            path.display()
-        )
-    })?;
-    file.write_all(b"\n").map_err(|error| {
-        format!(
-            "Failed to write Codex auth file {}: {error}",
-            path.display()
-        )
-    })?;
-    file.flush().map_err(|error| {
-        format!(
-            "Failed to flush Codex auth file {}: {error}",
-            path.display()
-        )
-    })
+    write_result
 }
 
 pub(super) fn token_field(tokens: &Map<String, Value>, key: &str) -> Option<String> {
@@ -415,6 +500,9 @@ pub(super) fn resolve_codex_binary() -> Option<PathBuf> {
     }
     candidates.push(PathBuf::from("/opt/homebrew/bin/codex"));
     candidates.push(PathBuf::from("/usr/local/bin/codex"));
+    if let Ok(home) = home_dir() {
+        candidates.push(home.join(".codex/packages/app-server-daemon/current/bin/codex"));
+    }
 
     for candidate in candidates {
         if candidate.components().count() > 1 && !candidate.is_file() {
@@ -434,4 +522,89 @@ pub(super) fn resolve_codex_binary() -> Option<PathBuf> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_codex_auth_extracts_oauth_provenance() {
+        let dir = std::env::temp_dir().join(format!(
+            "daily-codex-auth-test-{}-{}",
+            std::process::id(),
+            crate::util::unique_stamp()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let auth_path = dir.join(CODEX_AUTH_FILE);
+        let doc = json!({
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "access_token": "acc-1",
+                "refresh_token": "ref-1",
+                "oauth_provenance": {
+                    "issuer": "https://auth.example.com/",
+                    "client_id": "app_custom_client"
+                }
+            }
+        });
+        persist_codex_auth(&auth_path, &doc).unwrap();
+        let snapshot = load_codex_auth(Some(dir.to_str().unwrap())).unwrap();
+        assert_eq!(
+            snapshot.oauth_issuer.as_deref(),
+            Some("https://auth.example.com/")
+        );
+        assert_eq!(
+            snapshot.oauth_client_id.as_deref(),
+            Some("app_custom_client")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_token_endpoint_prefers_override_then_http_issuer_then_default() {
+        if std::env::var_os("CODEX_REFRESH_TOKEN_URL_OVERRIDE").is_none() {
+            assert_eq!(
+                refresh_token_endpoint(Some("https://auth.example.com/")),
+                "https://auth.example.com/oauth/token"
+            );
+            assert_eq!(
+                refresh_token_endpoint(Some("ftp://ignored.example.com")),
+                CODEX_REFRESH_TOKEN_URL
+            );
+            assert_eq!(refresh_token_endpoint(None), CODEX_REFRESH_TOKEN_URL);
+        }
+    }
+
+    #[test]
+    fn format_rfc3339_utc_formats_epoch_and_modern_timestamps() {
+        assert_eq!(format_rfc3339_utc(0, 0), "1970-01-01T00:00:00.000000Z");
+        // 2026-11-25T01:40:25.602167Z = 1795570825 seconds since epoch
+        assert_eq!(
+            format_rfc3339_utc(1_795_570_825, 602_167_000),
+            "2026-11-25T01:40:25.602167Z"
+        );
+    }
+
+    #[test]
+    fn persist_codex_auth_replaces_atomically_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "daily-codex-persist-test-{}-{}",
+            std::process::id(),
+            crate::util::unique_stamp()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let auth_path = dir.join(CODEX_AUTH_FILE);
+        persist_codex_auth(&auth_path, &json!({"step": 1})).unwrap();
+        persist_codex_auth(&auth_path, &json!({"step": 2})).unwrap();
+
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec![CODEX_AUTH_FILE.to_string()]);
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&auth_path).unwrap()).unwrap();
+        assert_eq!(parsed["step"], 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

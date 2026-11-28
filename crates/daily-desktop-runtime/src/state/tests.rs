@@ -93,7 +93,9 @@ fn antigravity_agent_binding_survives_create_update_and_restart() {
 fn find_agent_to_run_continues_previous_turn_agent() {
     let mut state = seeded_test_state();
     Arc::make_mut(&mut state.sessions[0]).turns.push(AgentTurn {
+        acp_session_start: None,
         worker_event: None,
+        assigned_object: None,
         id: 1,
         prompt: "First question".into(),
         response: "Answer".into(),
@@ -167,13 +169,16 @@ fn queue_turn_records_user_input_event_view() {
 fn loaded_workspace_repairs_stale_counters_and_rejects_duplicate_nodes() {
     let state = seeded_test_state();
     let mut file = WorkspaceFile {
+        worker_session_ids: Vec::new(),
         root_id: state.root_id,
         active_session_id: state.active_session_id,
         nodes: state.nodes.clone(),
+        projects: Vec::new(),
         agent_apps: state.agent_apps.clone(),
         next_node_id: 1,
         next_session_id: 1,
         next_agent_app_id: 1,
+        next_project_id: 1,
     };
 
     validate_and_normalize_loaded_workspace(&mut file)
@@ -200,7 +205,9 @@ fn loaded_session_repairs_stale_counters_and_rejects_duplicate_turns() {
     assert_eq!(state.sessions[0].next_memory_id, 2);
 
     let turn = AgentTurn {
+        acp_session_start: None,
         worker_event: None,
+        assigned_object: None,
         id: 1,
         prompt: "hello".into(),
         response: String::new(),
@@ -246,6 +253,27 @@ fn persisted_test_state() -> (std::path::PathBuf, AppState, u64, u64) {
 fn session_path(root: &Path, session_id: u64) -> std::path::PathBuf {
     root.join(".daily/sessions")
         .join(format!("{session_id}.json"))
+}
+
+#[test]
+fn worker_transcript_reloads_without_becoming_a_workspace_node() {
+    let (root, mut state, first, _) = persisted_test_state();
+    let id = state.next_session_id;
+    let mut worker = super::persistence::seeded_session(id, "Worker".into(), None);
+    worker.worker_binding = Some(crate::agent::composition::WorkerSessionBinding {
+        thread_id: "worker-thread".into(),
+        profile: state.agent_apps[0].clone(),
+    });
+    state.sessions.push(std::sync::Arc::new(worker));
+    state.next_session_id += 1;
+    state.active_session_id = Some(first);
+    state.persist(&root).unwrap();
+    let settings = crate::settings::default_settings(&root).unwrap();
+    let loaded = AppState::seeded(&root, settings.agent, settings.model, settings.view).unwrap();
+    let worker = loaded.session(id).unwrap();
+    assert_eq!(worker.worker_binding.as_ref().unwrap().thread_id, "worker-thread");
+    assert!(loaded.nodes.iter().all(|node| node.session_id != Some(id)));
+    assert_eq!(loaded.active_session_id, Some(first));
 }
 
 #[test]
@@ -392,4 +420,80 @@ fn sessions_run_concurrently_up_to_the_limit() {
         )
         .unwrap();
     assert!(state.turn_mut(session_ids[0], first).is_some());
+}
+
+#[test]
+fn local_projects_and_scoped_sessions_lifecycle() {
+    use crate::agent::types::WorkspaceNodeKind;
+
+    let project_dir = std::env::temp_dir().join(format!(
+        "daily-project-scope-{}",
+        crate::util::unique_stamp()
+    ));
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let canonical_project = project_dir.canonicalize().unwrap();
+
+    let mut state = seeded_test_state();
+    let project_id = state
+        .add_project(project_dir.to_str().unwrap(), None)
+        .unwrap();
+    assert_eq!(state.projects.len(), 1);
+    assert_eq!(state.projects[0].id, project_id);
+    assert_eq!(
+        state.projects[0].path,
+        canonical_project.display().to_string()
+    );
+
+    let initial_session_id = state.active_session_id.unwrap();
+    assert_eq!(
+        state.session_project_root(initial_session_id),
+        Some(canonical_project.clone())
+    );
+    let snap = state.snapshot();
+    let project_node = snap
+        .workspace
+        .nodes
+        .iter()
+        .find(|n| n.session_id == Some(initial_session_id))
+        .unwrap();
+    assert!(project_node.updated_at > 0);
+    assert!(project_node.last_turn_status.is_none());
+
+    // Re-adding the same directory is idempotent and focuses its existing session.
+    let same_id = state
+        .add_project(canonical_project.to_str().unwrap(), Some("Ignored"))
+        .unwrap();
+    assert_eq!(same_id, project_id);
+    assert_eq!(state.projects.len(), 1);
+
+    // Plugin-scoped session keeps pluginId without a projectId.
+    let plugin_session_id = state
+        .create_scoped_workspace_node(
+            state.root_id,
+            WorkspaceNodeKind::Session,
+            "Plugin Chat",
+            None,
+            Some("daily.writer".into()),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state.session(plugin_session_id).unwrap().plugin_id.as_deref(),
+        Some("daily.writer")
+    );
+    assert_eq!(state.session_project_root(plugin_session_id), None);
+
+    // Removing a project while one of its turns is running is rejected.
+    state
+        .queue_turn(initial_session_id, "work on project", Vec::new())
+        .unwrap();
+    assert!(state.remove_project(&project_id).is_err());
+
+    state.complete_turn(initial_session_id);
+    state.remove_project(&project_id).unwrap();
+    assert!(state.projects.is_empty());
+    assert!(state.session(initial_session_id).is_none());
+    assert!(state.session(plugin_session_id).is_some());
+
+    let _ = std::fs::remove_dir_all(project_dir);
 }

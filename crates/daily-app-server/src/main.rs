@@ -1,63 +1,13 @@
-use daily_desktop_runtime::DailyRuntime;
-use serde::{Deserialize, Serialize};
+use daily_app_protocol::{
+    read_protocol_frame, FrameRead, OutgoingFrame, ProtocolError, RequestFrame, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
+};
+use daily_desktop_runtime::{CoreResult, DailyRuntime, TerminalWorker, WorkspaceWriteLock};
 use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
-
-const PROTOCOL_VERSION: u32 = 1;
-const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
-
-#[derive(Debug, Eq, PartialEq)]
-enum FrameRead {
-    Complete,
-    TooLarge,
-    Eof,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RequestFrame {
-    kind: String,
-    protocol_version: u32,
-    id: Value,
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ProtocolError {
-    code: String,
-    message: String,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum OutgoingFrame {
-    #[serde(rename_all = "camelCase")]
-    Ready {
-        protocol_version: u32,
-        workspace_root: String,
-    },
-    Response {
-        id: Value,
-        ok: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        result: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<ProtocolError>,
-    },
-    Event {
-        event: String,
-        payload: Value,
-    },
-    Fatal {
-        error: ProtocolError,
-    },
-}
+use tokio::io::BufReader;
 
 #[derive(Clone)]
 struct ProtocolWriter {
@@ -105,8 +55,30 @@ impl ProtocolWriter {
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["--claude-statusline"] {
+        if let Err(error) = daily_desktop_runtime::write_claude_statusline() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(mcp_url) = mcp_stdio_url_from_args(&args) {
+        let token = std::env::var("DAILY_MCP_TOKEN").unwrap_or_default();
+        if let Err(error) = daily_desktop_runtime::run_mcp_stdio_bridge(&mcp_url, &token).await {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let writer = ProtocolWriter::new();
-    if let Err(error) = run(writer.clone()).await {
+    if let Err(error) = run(
+        writer.clone(),
+        args.iter().any(|arg| arg == "--terminal-worker"),
+    )
+    .await
+    {
         let _ = writer.send(&OutgoingFrame::Fatal {
             error: ProtocolError {
                 code: "startup_failed".into(),
@@ -118,19 +90,71 @@ async fn main() {
     }
 }
 
-async fn run(writer: ProtocolWriter) -> Result<(), String> {
-    let project_root = project_root_from_args(std::env::args().skip(1))?;
+fn mcp_stdio_url_from_args(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--mcp-stdio" {
+            return iter
+                .next()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+        }
+    }
+    None
+}
+
+#[derive(Clone)]
+enum Service {
+    Workspace(DailyRuntime),
+    Terminal(TerminalWorker),
+}
+
+impl Service {
+    async fn invoke(&self, method: String, params: Value) -> CoreResult<Value> {
+        match self {
+            Self::Workspace(runtime) => runtime.invoke(&method, params).await,
+            Self::Terminal(worker) => {
+                let worker = worker.clone();
+                tokio::task::spawn_blocking(move || worker.invoke(&method, params))
+                    .await
+                    .map_err(|error| error.to_string())?
+            }
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Self::Workspace(runtime) => runtime.shutdown(),
+            Self::Terminal(worker) => worker.shutdown(),
+        }
+    }
+}
+
+async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
+    let project_root = project_root_from_args(std::env::args().skip(1))?
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve workspace directory: {error}"))?;
+    let _workspace_lock = if terminal {
+        WorkspaceWriteLock::acquire_terminal(&project_root)?
+    } else {
+        WorkspaceWriteLock::acquire(&project_root)?
+    };
     let event_writer = writer.clone();
-    let runtime = DailyRuntime::new(project_root, move |event, payload| {
+    let emit = move |event: &str, payload| {
         event_writer.send(&OutgoingFrame::Event {
             event: event.to_string(),
             payload,
         })
-    })?;
+    };
+    let runtime = if terminal {
+        Service::Terminal(TerminalWorker::new(project_root.clone(), emit))
+    } else {
+        Service::Workspace(DailyRuntime::new(project_root.clone(), emit)?)
+    };
 
     writer.send(&OutgoingFrame::Ready {
         protocol_version: PROTOCOL_VERSION,
-        workspace_root: runtime.project_root().display().to_string(),
+        workspace_root: project_root.display().to_string(),
     })?;
 
     let mut reader = BufReader::new(tokio::io::stdin());
@@ -169,6 +193,7 @@ async fn run(writer: ProtocolWriter) -> Result<(), String> {
             continue;
         }
         if request.method == "shutdown" {
+            runtime.shutdown();
             writer.send(&OutgoingFrame::Response {
                 id: request.id,
                 ok: true,
@@ -182,7 +207,7 @@ async fn run(writer: ProtocolWriter) -> Result<(), String> {
         let response_writer = writer.clone();
         let response_id = request.id.clone();
         tokio::spawn(async move {
-            let response = match runtime.invoke(&request.method, request.params).await {
+            let response = match runtime.invoke(request.method, request.params).await {
                 Ok(result) => OutgoingFrame::Response {
                     id: request.id,
                     ok: true,
@@ -209,50 +234,8 @@ async fn run(writer: ProtocolWriter) -> Result<(), String> {
         });
     }
 
+    runtime.shutdown();
     Ok(())
-}
-
-async fn read_protocol_frame<R>(
-    reader: &mut R,
-    frame: &mut Vec<u8>,
-    limit: usize,
-) -> io::Result<FrameRead>
-where
-    R: AsyncBufRead + Unpin,
-{
-    let mut too_large = false;
-    loop {
-        let buffer = reader.fill_buf().await?;
-        if buffer.is_empty() {
-            return Ok(if too_large {
-                FrameRead::TooLarge
-            } else if frame.is_empty() {
-                FrameRead::Eof
-            } else {
-                FrameRead::Complete
-            });
-        }
-
-        let newline = buffer.iter().position(|byte| *byte == b'\n');
-        let consumed = newline.map_or(buffer.len(), |index| index + 1);
-        if !too_large {
-            if frame.len().saturating_add(consumed) > limit {
-                too_large = true;
-                frame.clear();
-            } else {
-                frame.extend_from_slice(&buffer[..consumed]);
-            }
-        }
-        reader.consume(consumed);
-
-        if newline.is_some() {
-            return Ok(if too_large {
-                FrameRead::TooLarge
-            } else {
-                FrameRead::Complete
-            });
-        }
-    }
 }
 
 fn project_root_from_args(args: impl Iterator<Item = String>) -> Result<PathBuf, String> {

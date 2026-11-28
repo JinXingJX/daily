@@ -1,6 +1,6 @@
 use crate::agent::types::{
-    AgentAppConfig, AgentHookConfig, ChatSessionState, DialogueMessage, MemoryEntry, MemoryKind,
-    MessageRole, TurnStatus, WorkspaceNode, WorkspaceNodeKind,
+    AgentAppConfig, AgentHookConfig, ChatSessionState, DialogueMessage, LocalProject, MemoryEntry,
+    MemoryKind, MessageRole, TurnStatus, WorkspaceNode, WorkspaceNodeKind,
 };
 use crate::agent::AgentConfig;
 use crate::fs_utils::{atomic_write, read_limited_utf8};
@@ -32,10 +32,20 @@ pub(crate) struct WorkspaceFile {
     pub(crate) root_id: u64,
     pub(crate) active_session_id: Option<u64>,
     pub(crate) nodes: Vec<WorkspaceNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) worker_session_ids: Vec<u64>,
+    #[serde(default)]
+    pub(crate) projects: Vec<LocalProject>,
     pub(crate) agent_apps: Vec<AgentAppConfig>,
     pub(crate) next_node_id: u64,
     pub(crate) next_session_id: u64,
     pub(crate) next_agent_app_id: u64,
+    #[serde(default = "default_next_project_id")]
+    pub(crate) next_project_id: u64,
+}
+
+fn default_next_project_id() -> u64 {
+    1
 }
 
 pub(crate) fn workspace_dir_path(project_root: &Path) -> PathBuf {
@@ -61,15 +71,26 @@ pub(crate) fn seeded_session(
 ) -> ChatSessionState {
     let mut session = ChatSessionState {
         id,
+        worker_binding: None,
         title,
         agent_app_id,
         last_agent_app_id: agent_app_id,
+        harness_id: None,
+        auth_config_id: None,
+        model: None,
+        thought_level: None,
+        permission_mode: None,
+        project_id: None,
+        checkout_id: None,
+        plugin_id: None,
         messages: Vec::new(),
         history_summary: None,
         turns: Vec::new(),
         memory: Vec::new(),
         updated_at: unix_timestamp(),
         running_turn_id: None,
+        external_harness_id: None,
+        external_session_id: None,
         next_message_id: 1,
         next_memory_id: 1,
         next_turn_id: 1,
@@ -128,6 +149,26 @@ pub(crate) fn validate_and_normalize_loaded_workspace(
         ));
     }
 
+    let mut project_ids = BTreeSet::new();
+    let mut max_project_num = 0u64;
+    for project in &file.projects {
+        if project.id.trim().is_empty() || !project_ids.insert(project.id.as_str()) {
+            return Err("Workspace project ids must be unique non-empty values.".into());
+        }
+        if project.path.trim().is_empty() {
+            return Err(format!("Project {} is missing a directory path.", project.id));
+        }
+        validate_name(&project.name, "Project name")?;
+        if let Some(num) = project
+            .id
+            .strip_prefix("proj-")
+            .and_then(|rest| rest.parse::<u64>().ok())
+        {
+            max_project_num = max_project_num.max(num);
+        }
+    }
+    file.next_project_id = next_available_id(file.next_project_id, Some(max_project_num))?;
+
     let mut nodes_by_id = BTreeMap::new();
     for node in &file.nodes {
         if node.id == 0 || nodes_by_id.insert(node.id, node).is_some() {
@@ -171,6 +212,14 @@ pub(crate) fn validate_and_normalize_loaded_workspace(
                     ));
                 }
                 _ => {}
+            }
+            if let Some(project_id) = node.project_id.as_deref() {
+                if !project_ids.contains(project_id) {
+                    return Err(format!(
+                        "Workspace node {} references an unknown project {}.",
+                        node.id, project_id
+                    ));
+                }
             }
             if let Some(session_id) = node.session_id {
                 if session_id == 0 || !session_ids.insert(session_id) {
@@ -239,8 +288,13 @@ pub(crate) fn validate_and_normalize_loaded_workspace(
         )?;
         file.next_session_id = next_available_id(
             file.next_session_id,
-            session_ids.iter().next_back().copied(),
+            session_ids.iter().chain(&file.worker_session_ids).copied().max(),
         )?;
+        let workers = file.worker_session_ids.iter().copied().collect::<BTreeSet<_>>();
+        if workers.len() != file.worker_session_ids.len() || workers.len() > MAX_WORKSPACE_NODES
+            || workers.contains(&0) || !session_ids.is_disjoint(&workers) {
+            return Err("Workspace contains invalid Worker session references.".into());
+        }
     }
 
     let mut agent_ids = BTreeSet::new();
@@ -425,9 +479,13 @@ impl AppState {
             id: 1,
             name: "Default Agent".into(),
             system_prompt: agent_config.system_prompt.clone(),
+            harness_kind: crate::harness::HarnessKind::DailyNative,
+            harness_id: crate::harness::DEFAULT_NATIVE_HARNESS_ID.into(),
             provider_kind: model_config.provider_kind,
             auth_config_id: model_config.auth_config_id.clone(),
             model: normalize_provider_model(model_config.provider_kind, &model_config.model),
+            thought_level: None,
+            permission_mode: crate::harness::HarnessPermissionMode::Supervised,
             temperature: model_config.temperature,
             mounted_plugin_ids: plugins
                 .canonicalize_agent_mounts(vec!["builtin.chart".into(), "builtin.weather".into()]),
@@ -445,6 +503,10 @@ impl AppState {
                 parent_id: None,
                 children: vec![2],
                 session_id: None,
+                project_id: None,
+                plugin_id: None,
+                updated_at: 0,
+                last_turn_status: None,
             },
             WorkspaceNode {
                 id: 2,
@@ -453,6 +515,10 @@ impl AppState {
                 parent_id: Some(1),
                 children: Vec::new(),
                 session_id: Some(session.id),
+                project_id: None,
+                plugin_id: None,
+                updated_at: session.updated_at,
+                last_turn_status: None,
             },
         ];
 
@@ -460,6 +526,7 @@ impl AppState {
             root_id: 1,
             active_session_id: Some(session.id),
             nodes,
+            projects: Vec::new(),
             sessions: vec![Arc::new(session)],
             agent_apps: vec![agent_app],
             plugins,
@@ -467,10 +534,13 @@ impl AppState {
             settings,
             agent_config,
             model_config,
+            revision: 0,
+            session_revisions: Default::default(),
             runtime_status: "Ready".into(),
             next_node_id: 3,
             next_session_id: 2,
             next_agent_app_id: 2,
+            next_project_id: 1,
             persisted_sessions: PersistedSessions::default(),
         }
     }
@@ -511,8 +581,28 @@ impl AppState {
                     ));
                 }
                 sanitize_loaded_session(&mut session)?;
+                if session.project_id.is_none() {
+                    session.project_id = node.project_id.clone();
+                }
+                if session.plugin_id.is_none() {
+                    session.plugin_id = node.plugin_id.clone();
+                }
                 sessions.push(Arc::new(session));
             }
+        }
+        let mut threads = BTreeSet::new();
+        for id in &file.worker_session_ids {
+            let path = session_file_path(project_root, *id);
+            let raw = read_limited_utf8(&path, MAX_STATE_FILE_BYTES, "Worker session state")?;
+            let mut session: ChatSessionState = serde_json::from_str(&raw)
+                .map_err(|error| format!("Failed to parse Worker session {id}: {error}"))?;
+            if session.id != *id || session.worker_binding.as_ref().is_none_or(|binding| {
+                binding.thread_id.is_empty() || !threads.insert(binding.thread_id.clone())
+            }) {
+                return Err(format!("Invalid Worker session {id}."));
+            }
+            sanitize_loaded_session(&mut session)?;
+            sessions.push(Arc::new(session));
         }
 
         if !sessions_dir.exists() {
@@ -533,6 +623,7 @@ impl AppState {
             root_id: file.root_id,
             active_session_id: file.active_session_id,
             nodes: file.nodes,
+            projects: file.projects,
             sessions,
             agent_apps: file.agent_apps,
             plugins,
@@ -540,10 +631,13 @@ impl AppState {
             settings,
             agent_config,
             model_config,
+            revision: 0,
+            session_revisions: Default::default(),
             runtime_status: "Ready".into(),
             next_node_id: file.next_node_id,
             next_session_id: file.next_session_id,
             next_agent_app_id: file.next_agent_app_id,
+            next_project_id: file.next_project_id,
         };
         state.canonicalize_agent_plugin_mounts();
         state.ensure_seeded_defaults();
@@ -564,10 +658,14 @@ impl AppState {
             root_id: self.root_id,
             active_session_id: self.active_session_id,
             nodes: self.nodes.clone(),
+            worker_session_ids: self.sessions.iter().filter(|session| session.worker_binding.is_some())
+                .map(|session| session.id).collect(),
+            projects: self.projects.clone(),
             agent_apps: self.agent_apps.clone(),
             next_node_id: self.next_node_id,
             next_session_id: self.next_session_id,
             next_agent_app_id: self.next_agent_app_id,
+            next_project_id: self.next_project_id,
         };
 
         let workspace_payload = serde_json::to_string_pretty(&workspace)
@@ -686,12 +784,16 @@ impl AppState {
                 id: 1,
                 name: "Default Agent".into(),
                 system_prompt: self.agent_config.system_prompt.clone(),
+                harness_kind: crate::harness::HarnessKind::DailyNative,
+                harness_id: crate::harness::DEFAULT_NATIVE_HARNESS_ID.into(),
                 provider_kind: self.model_config.provider_kind,
                 auth_config_id: self.model_config.auth_config_id.clone(),
                 model: normalize_provider_model(
                     self.model_config.provider_kind,
                     &self.model_config.model,
                 ),
+                thought_level: None,
+                permission_mode: crate::harness::HarnessPermissionMode::Supervised,
                 temperature: self.model_config.temperature,
                 mounted_plugin_ids: self.plugins.canonicalize_agent_mounts(vec![
                     "builtin.chart".into(),
@@ -714,24 +816,38 @@ impl AppState {
             self.root_id = seeded.root_id;
             self.active_session_id = seeded.active_session_id;
             self.nodes = seeded.nodes;
+            self.projects = seeded.projects;
             self.sessions = seeded.sessions;
             self.agent_apps = seeded.agent_apps;
             self.next_node_id = seeded.next_node_id;
             self.next_session_id = seeded.next_session_id;
             self.next_agent_app_id = seeded.next_agent_app_id;
+            self.next_project_id = seeded.next_project_id;
         } else if self.active_session_id.is_none() {
             self.active_session_id = self.first_session_id();
         }
         for agent in &mut self.agent_apps {
+            let (kind, id, _) = crate::state::agent_apps::resolve_harness_binding(
+                Some(&agent.harness_id),
+                Some(agent.harness_kind),
+                &self.settings.effective.harnesses,
+            );
+            agent.harness_kind = kind;
+            agent.harness_id = id;
             agent.auth_config_id =
                 normalize_auth_config_id(Some(&agent.auth_config_id), &self.model_config);
             let auth_config = auth_config_for_id(&self.model_config, &agent.auth_config_id);
             agent.provider_kind = auth_config.provider_kind;
-            if agent.model.trim().is_empty() {
-                agent.model =
-                    normalize_provider_model(auth_config.provider_kind, &auth_config.default_model);
-            } else {
-                agent.model = normalize_provider_model(auth_config.provider_kind, &agent.model);
+            if !agent.harness_kind.is_acp() {
+                if agent.model.trim().is_empty() {
+                    agent.model = normalize_provider_model(
+                        auth_config.provider_kind,
+                        &auth_config.default_model,
+                    );
+                } else {
+                    agent.model =
+                        normalize_provider_model(auth_config.provider_kind, &agent.model);
+                }
             }
         }
         self.canonicalize_agent_plugin_mounts();

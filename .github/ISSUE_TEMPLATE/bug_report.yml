@@ -49,5 +49,5 @@ body:
     id: logs
     attributes:
       label: Logs or screenshots
-      description: Terminal output from `npm run dev` (sidecar logs are prefixed with `[daily-app-server:`), or screenshots.
+      description: Terminal output from `npm run dev`, or screenshots.
       render: text

@@ -1,7 +1,8 @@
+use super::events::StateObservers;
 use crate::agent::AgentStore;
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub(crate) type EventCallback = dyn Fn(&str, Value) -> Result<(), String> + Send + Sync;
 
@@ -9,11 +10,18 @@ pub(crate) type EventCallback = dyn Fn(&str, Value) -> Result<(), String> + Send
 pub struct RuntimeContext {
     pub(crate) store: Arc<AgentStore>,
     pub(crate) emit_event: Arc<EventCallback>,
+    pub(crate) observers: Arc<Mutex<StateObservers>>,
+    pub(crate) worktree_operations: Arc<Mutex<()>>,
 }
 
 impl RuntimeContext {
     pub(crate) fn new(store: Arc<AgentStore>, emit_event: Arc<EventCallback>) -> Self {
-        Self { store, emit_event }
+        Self {
+            store,
+            emit_event,
+            observers: Default::default(),
+            worktree_operations: Default::default(),
+        }
     }
 
     pub(crate) fn emit<T: Serialize>(&self, event: &str, payload: T) -> Result<(), String> {

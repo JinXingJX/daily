@@ -12,6 +12,7 @@ const MAX_INLINE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
+    pub revision: u64,
     pub workspace: WorkspaceView,
     pub active_session: Option<ChatSessionView>,
     pub agent_apps: Vec<AgentAppConfig>,
@@ -41,6 +42,8 @@ pub enum AppEventPayload {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnDelta {
+    pub revision: u64,
+    pub previous_session_revision: u64,
     pub session_id: u64,
     pub turn_id: u64,
     pub active_session_id: Option<u64>,
@@ -56,6 +59,9 @@ pub struct TurnDelta {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub acp_session_start: Option<AcpSessionStart>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub status: Option<TurnStatus>,
@@ -94,6 +100,46 @@ pub struct TurnPatch {
     pub error_code: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct LocalProject {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub added_at: u64,
+    #[serde(default)]
+    pub checkouts: Vec<ProjectCheckout>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCheckout {
+    pub id: String,
+    pub branch: String,
+    pub relative_cwd: String,
+    /// The session originally created with this worktree.
+    pub initial_session_id: u64,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AddProjectInput {
+    pub path: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveProjectInput {
+    pub project_id: String,
+}
+
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +147,8 @@ pub struct WorkspaceView {
     pub root_id: u64,
     pub active_session_id: Option<u64>,
     pub nodes: Vec<WorkspaceNode>,
+    #[serde(default)]
+    pub projects: Vec<LocalProject>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,6 +170,17 @@ pub struct WorkspaceNode {
     pub parent_id: Option<u64>,
     pub children: Vec<u64>,
     pub session_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plugin_id: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last_turn_status: Option<TurnStatus>,
 }
 
 #[derive(Clone, Serialize)]
@@ -131,6 +190,30 @@ pub struct ChatSessionView {
     pub id: u64,
     pub title: String,
     pub agent_app_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub harness_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub auth_config_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thought_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub permission_mode: Option<crate::harness::HarnessPermissionMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub checkout_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plugin_id: Option<String>,
     pub messages: Vec<DialogueMessage>,
     pub turns: Vec<AgentTurnView>,
     pub updated_at: u64,
@@ -189,10 +272,19 @@ pub struct AgentAppConfig {
     pub id: u64,
     pub name: String,
     pub system_prompt: String,
+    #[serde(default)]
+    pub harness_kind: crate::harness::HarnessKind,
+    #[serde(default = "default_harness_id")]
+    pub harness_id: String,
     pub provider_kind: ModelProviderKind,
     #[serde(default = "default_auth_config_id")]
     pub auth_config_id: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thought_level: Option<String>,
+    #[serde(default)]
+    pub permission_mode: crate::harness::HarnessPermissionMode,
     pub temperature: f32,
     pub mounted_plugin_ids: Vec<String>,
     pub context_roots: Vec<String>,
@@ -227,7 +319,13 @@ pub enum MessageRole {
 pub struct AgentTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub acp_session_start: Option<AcpSessionStart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub worker_event: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub(crate) assigned_object: Option<crate::capabilities::ObjectRef>,
     pub id: u64,
     pub prompt: String,
     pub response: String,
@@ -272,6 +370,15 @@ pub struct TurnCheckpoint {
     pub runtime: Option<AgentRunRef>,
     pub observations: Vec<crate::agent::sdk::AgentToolObservation>,
     pub next_ply: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum AcpSessionStart {
+    New,
+    Resumed,
+    NewWithHistory,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -324,6 +431,9 @@ pub struct DecisionStep {
 pub struct AgentTurnView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub acp_session_start: Option<AcpSessionStart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub worker_event: Option<i64>,
     pub id: u64,
     pub prompt: String,
@@ -344,6 +454,7 @@ impl From<&AgentTurn> for AgentTurnView {
     fn from(turn: &AgentTurn) -> Self {
         Self {
             id: turn.id,
+            acp_session_start: turn.acp_session_start,
             worker_event: turn.worker_event,
             prompt: turn.prompt.clone(),
             response: turn.response.clone(),
@@ -533,6 +644,15 @@ pub struct CreateWorkspaceNodeInput {
     pub parent_id: u64,
     pub kind: WorkspaceNodeKind,
     pub name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub checkout_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plugin_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -573,8 +693,20 @@ pub struct CreateAgentAppInput {
     pub name: String,
     pub system_prompt: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub harness_kind: Option<crate::harness::HarnessKind>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub harness_id: Option<String>,
+    #[serde(default)]
     pub auth_config_id: Option<String>,
     pub model: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thought_level: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub permission_mode: Option<crate::harness::HarnessPermissionMode>,
     pub temperature: f32,
     #[serde(default)]
     pub mounted_plugin_ids: Vec<String>,
@@ -594,8 +726,20 @@ pub struct UpdateAgentAppInput {
     pub name: String,
     pub system_prompt: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub harness_kind: Option<crate::harness::HarnessKind>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub harness_id: Option<String>,
+    #[serde(default)]
     pub auth_config_id: Option<String>,
     pub model: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thought_level: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub permission_mode: Option<crate::harness::HarnessPermissionMode>,
     pub temperature: f32,
     #[serde(default)]
     pub mounted_plugin_ids: Vec<String>,
@@ -622,11 +766,14 @@ pub struct BindSessionAgentInput {
     pub agent_app_id: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct RunSessionTurnInput {
     pub session_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub request_id: Option<String>,
     pub text: String,
     #[serde(default)]
     pub images: Vec<TurnImageInput>,
@@ -729,10 +876,37 @@ pub struct ContextRootOption {
 #[serde(rename_all = "camelCase")]
 pub struct ChatSessionState {
     pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub(crate) worker_binding: Option<super::composition::WorkerSessionBinding>,
     pub title: String,
     pub agent_app_id: Option<u64>,
     #[serde(default)]
     pub last_agent_app_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub harness_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub auth_config_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thought_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub permission_mode: Option<crate::harness::HarnessPermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub checkout_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plugin_id: Option<String>,
     pub messages: Vec<DialogueMessage>,
     /// Older messages folded into a summary; they are no longer replayed to the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -741,6 +915,12 @@ pub struct ChatSessionState {
     pub memory: Vec<MemoryEntry>,
     pub updated_at: u64,
     pub running_turn_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub external_harness_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub external_session_id: Option<String>,
     pub next_message_id: u64,
     pub next_memory_id: u64,
     pub next_turn_id: u64,
@@ -757,4 +937,8 @@ pub struct ChatHistorySummary {
 
 pub(crate) fn default_auth_config_id() -> String {
     DEFAULT_CODEX_AUTH_CONFIG_ID.to_string()
+}
+
+pub(crate) fn default_harness_id() -> String {
+    crate::harness::DEFAULT_NATIVE_HARNESS_ID.to_string()
 }

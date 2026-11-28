@@ -10,7 +10,7 @@ Developers and agent builders using a local desktop workspace to run chat sessio
 
 ## Product Purpose
 
-Daily is a local Electron agent lab backed by a Rust sidecar. It gives users one workbench for conversations, scoped settings, agent profiles, lifecycle hooks, plugin views and renderers, and runtime feedback. Success means users can quickly understand what is selected, what is running, which agent is bound, and where to configure the next step.
+Daily is a local GPUI agent workbench backed by a Rust sidecar. It gives users one workbench for conversations, scoped settings, agent profiles, lifecycle hooks, plugin views and renderers, and runtime feedback. Success means users can quickly understand what is selected, what is running, which agent is bound, and where to configure the next step.
 
 ## Brand Personality
 

@@ -1,5 +1,9 @@
 use crate::agent::{AgentConfig, AgentConfigView};
 use crate::fs_utils::{atomic_write, atomic_write_private, read_limited_utf8, restrict_to_owner};
+use crate::harness::{
+    is_builtin_harness_id, normalize_harnesses, DeleteHarnessConfigInput, HarnessConfig,
+    HarnessPermissionMode, HarnessStatusView, SaveHarnessConfigInput, DEFAULT_NATIVE_HARNESS_ID,
+};
 use crate::limits::{CHAT_MAX_ITERATIONS, MAX_OUTPUT_TOKENS};
 use crate::model::{
     default_codex_models, normalize_codex_model, normalize_provider_model, ModelAuthConfig,
@@ -15,8 +19,9 @@ const SETTINGS_FILE_NAME: &str = "settings.json";
 const LOCAL_SETTINGS_FILE_NAME: &str = "settings.local.json";
 const MAX_SETTINGS_FILE_BYTES: usize = 2 * 1024 * 1024;
 const USER_SETTINGS_TEMPLATE: &str = include_str!("../../defaults/user-settings.json");
-const PRECEDENCE_NOTE: &str = "Precedence: local > project > user. More specific scopes override broader ones. Provider configurations (endpoints and keys) are read from user and local settings only.";
+const PRECEDENCE_NOTE: &str = "Precedence: local > project > user. More specific scopes override broader ones. Provider credentials and agent harness commands are read from user and local settings only.";
 const PROJECT_AUTH_IGNORED: &str = "Project settings define auth.configs, which are ignored: provider endpoints and keys are only read from user or local settings so a shared repository cannot redirect your credentials.";
+const PROJECT_HARNESSES_IGNORED: &str = "Project settings define harnesses, which are ignored: external ACP harness commands are only read from user or local settings so a shared repository cannot run arbitrary binaries.";
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -44,6 +49,10 @@ pub struct SettingsDocument {
     pub agent: AgentSettingsPatch,
     pub model: ModelSettingsPatch,
     pub auth: AuthSettingsPatch,
+    #[serde(default)]
+    pub default_harness_id: Option<String>,
+    #[serde(default)]
+    pub harnesses: Vec<HarnessConfig>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -90,6 +99,8 @@ pub struct SettingsView {
 pub struct EffectiveSettingsView {
     pub agent: AgentConfigView,
     pub model: ModelConfigView,
+    pub default_harness_id: String,
+    pub harnesses: Vec<HarnessConfig>,
 }
 
 #[derive(Clone, Serialize)]
@@ -162,12 +173,19 @@ pub fn default_settings(project_root: &Path) -> Result<LoadedSettings, String> {
     apply_model_patch(&mut model, &default_document.model);
     apply_auth_patch(&mut model, &default_document.auth);
     normalize_model_selection(&mut model);
+    let harnesses = normalize_harnesses(default_document.harnesses.clone());
+    let default_harness_id = resolve_default_harness_id(
+        default_document.default_harness_id.as_deref(),
+        &harnesses,
+    );
     let view = SettingsView {
         precedence_note: PRECEDENCE_NOTE.into(),
         warnings: Vec::new(),
         effective: EffectiveSettingsView {
             agent: agent.view(),
             model: model.view(),
+            default_harness_id,
+            harnesses,
         },
         scopes: [
             SettingsScope::User,
@@ -205,6 +223,8 @@ pub fn load_settings(project_root: &Path) -> Result<LoadedSettings, String> {
     let mut scopes = load_scope_documents(project_root)?;
     let mut agent = AgentConfig::seeded();
     let mut model = empty_model_config();
+    let mut raw_harnesses: Vec<HarnessConfig> = Vec::new();
+    let mut raw_default_harness_id: Option<String> = None;
     let mut warnings = Vec::new();
 
     // Lowest precedence to highest precedence.
@@ -226,9 +246,27 @@ pub fn load_settings(project_root: &Path) -> Result<LoadedSettings, String> {
                 warnings.push(PROJECT_AUTH_IGNORED.to_string());
             }
             apply_auth_patch(&mut model, &auth);
+            if scope == SettingsScope::Project {
+                if !document.harnesses.is_empty() || document.default_harness_id.is_some() {
+                    warnings.push(PROJECT_HARNESSES_IGNORED.to_string());
+                }
+            } else {
+                raw_harnesses.extend(document.harnesses);
+                if let Some(id) = document
+                    .default_harness_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    raw_default_harness_id = Some(id.to_string());
+                }
+            }
         }
     }
     normalize_model_selection(&mut model);
+    let harnesses = normalize_harnesses(raw_harnesses);
+    let default_harness_id =
+        resolve_default_harness_id(raw_default_harness_id.as_deref(), &harnesses);
 
     let view = SettingsView {
         precedence_note: PRECEDENCE_NOTE.into(),
@@ -236,6 +274,8 @@ pub fn load_settings(project_root: &Path) -> Result<LoadedSettings, String> {
         effective: EffectiveSettingsView {
             agent: agent.view(),
             model: model.view(),
+            default_harness_id,
+            harnesses,
         },
         scopes: scopes
             .drain(..)
@@ -350,6 +390,243 @@ pub fn save_auth_settings(
     input: SaveAuthSettingsInput,
 ) -> Result<LoadedSettings, String> {
     save_auth_config(project_root, input.config, input.select)
+}
+
+pub fn save_harness_config(
+    project_root: &Path,
+    input: SaveHarnessConfigInput,
+) -> Result<LoadedSettings, String> {
+    let config = input.config.normalized();
+    if config.id.len() > 64
+        || !config
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Harness id must be 1-64 ASCII letters, digits, hyphens, or underscores.".into());
+    }
+    if config.kind.is_acp() && config.command.trim().is_empty() {
+        return Err("An ACP harness requires an executable command.".into());
+    }
+    edit_user_settings(project_root, |root| {
+        let mut list = root
+            .get("harnesses")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<Vec<HarnessConfig>>(value).ok())
+            .unwrap_or_default();
+        if let Some(slot) = list.iter_mut().find(|existing| existing.id == config.id) {
+            *slot = config;
+        } else {
+            list.push(config);
+        }
+        let normalized = normalize_harnesses(list);
+        root.insert(
+            "harnesses".into(),
+            serde_json::to_value(normalized).map_err(|error| error.to_string())?,
+        );
+        Ok(())
+    })
+}
+
+pub fn delete_harness_config(
+    project_root: &Path,
+    input: DeleteHarnessConfigInput,
+) -> Result<LoadedSettings, String> {
+    if is_builtin_harness_id(&input.id) {
+        return Err("Built-in agent harnesses cannot be deleted.".into());
+    }
+    edit_user_settings(project_root, |root| {
+        let mut list = root
+            .get("harnesses")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<Vec<HarnessConfig>>(value).ok())
+            .unwrap_or_default();
+        let before = list.len();
+        list.retain(|item| item.id != input.id);
+        if list.len() == before {
+            return Err(format!("Harness configuration '{}' was not found.", input.id));
+        }
+        root.insert(
+            "harnesses".into(),
+            serde_json::to_value(list).map_err(|error| error.to_string())?,
+        );
+        Ok(())
+    })
+}
+
+pub fn apply_probe_to_harness(
+    project_root: &Path,
+    harness_id: &str,
+    status: &HarnessStatusView,
+) -> Result<Option<LoadedSettings>, String> {
+    if !status.available || !status.authenticated {
+        return Ok(None);
+    }
+    let current = load_settings(project_root)?;
+    let Some(mut existing) = current
+        .view
+        .effective
+        .harnesses
+        .into_iter()
+        .find(|h| h.id == harness_id)
+    else {
+        return Ok(None);
+    };
+    let next_models = if status.models.is_empty() {
+        existing.models.clone()
+    } else {
+        status.models.clone()
+    };
+    let next_default_model = if !existing.default_model.is_empty()
+        && next_models.contains(&existing.default_model)
+    {
+        existing.default_model.clone()
+    } else {
+        status
+            .default_model
+            .clone()
+            .or_else(|| next_models.first().cloned())
+            .unwrap_or_else(|| existing.default_model.clone())
+    };
+    let next_thought_levels = if status.thought_levels.is_empty() {
+        existing.thought_levels.clone()
+    } else {
+        status.thought_levels.clone()
+    };
+    let next_default_thought = existing
+        .default_thought_level
+        .clone()
+        .filter(|level| next_thought_levels.is_empty() || next_thought_levels.contains(level))
+        .or_else(|| status.default_thought_level.clone())
+        .or_else(|| next_thought_levels.first().cloned());
+
+    if existing.models == next_models
+        && existing.default_model == next_default_model
+        && existing.thought_levels == next_thought_levels
+        && existing.default_thought_level == next_default_thought
+    {
+        return Ok(None);
+    }
+    existing.models = next_models;
+    existing.default_model = next_default_model;
+    existing.thought_levels = next_thought_levels;
+    existing.default_thought_level = next_default_thought;
+    let loaded = save_harness_config(project_root, SaveHarnessConfigInput { config: existing })?;
+    Ok(Some(loaded))
+}
+
+fn resolve_default_harness_id(candidate: Option<&str>, harnesses: &[HarnessConfig]) -> String {
+    if let Some(id) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+        if harnesses.iter().any(|h| h.id == id) {
+            return id.to_string();
+        }
+    }
+    DEFAULT_NATIVE_HARNESS_ID.to_string()
+}
+
+pub fn set_default_harness(project_root: &Path, harness_id: &str) -> Result<LoadedSettings, String> {
+    let trimmed = harness_id.trim();
+    let current = load_settings(project_root)?;
+    if !current
+        .view
+        .effective
+        .harnesses
+        .iter()
+        .any(|h| h.id == trimmed)
+    {
+        return Err(format!("Harness '{trimmed}' was not found."));
+    }
+    edit_user_settings(project_root, |root| {
+        root.insert(
+            "defaultHarnessId".into(),
+            serde_json::Value::String(trimmed.to_string()),
+        );
+        Ok(())
+    })
+}
+
+pub fn update_harness_runtime_defaults(
+    project_root: &Path,
+    harness_id: &str,
+    auth_config_id: Option<&str>,
+    model: Option<&str>,
+    thought_level: Option<Option<&str>>,
+    permission_mode: Option<HarnessPermissionMode>,
+) -> Result<LoadedSettings, String> {
+    let trimmed_id = harness_id.trim();
+    let current = load_settings(project_root)?;
+    let Some(mut harness) = current
+        .view
+        .effective
+        .harnesses
+        .into_iter()
+        .find(|h| h.id == trimmed_id)
+    else {
+        return Err(format!("Harness '{trimmed_id}' was not found."));
+    };
+
+    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        if harness.kind.is_acp() {
+            harness.default_model = model.to_string();
+            if !harness.models.is_empty() && !harness.models.iter().any(|m| m == model) {
+                harness.models.push(model.to_string());
+            }
+        }
+    }
+    if let Some(level_opt) = thought_level {
+        harness.default_thought_level = level_opt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    if let Some(mode) = permission_mode {
+        harness.permission_mode = mode;
+    }
+
+    let is_native = !harness.kind.is_acp();
+    edit_user_settings(project_root, |root| {
+        root.insert(
+            "defaultHarnessId".into(),
+            serde_json::Value::String(harness.id.clone()),
+        );
+        let mut list = root
+            .get("harnesses")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<Vec<HarnessConfig>>(value).ok())
+            .unwrap_or_default();
+        if let Some(slot) = list.iter_mut().find(|existing| existing.id == harness.id) {
+            *slot = harness.clone();
+        } else {
+            list.push(harness.clone());
+        }
+        let normalized = normalize_harnesses(list);
+        root.insert(
+            "harnesses".into(),
+            serde_json::to_value(normalized).map_err(|error| error.to_string())?,
+        );
+        if is_native {
+            if let Some(auth_id) = auth_config_id.map(str::trim).filter(|s| !s.is_empty()) {
+                let auth = root
+                    .entry("auth")
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+                if let Some(auth_obj) = auth.as_object_mut() {
+                    auth_obj.insert(
+                        "selectedAuthConfigId".into(),
+                        serde_json::Value::String(auth_id.to_string()),
+                    );
+                }
+            }
+            if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+                let model_obj = root
+                    .entry("model")
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+                if let Some(obj) = model_obj.as_object_mut() {
+                    obj.insert("model".into(), serde_json::Value::String(m.to_string()));
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Removes a provider configuration from user settings.
@@ -752,7 +1029,11 @@ fn protect_credential_files(project_root: &Path) {
 
 fn scope_path(project_root: &Path, scope: SettingsScope) -> Result<PathBuf, String> {
     match scope {
-        SettingsScope::User => Ok(home_dir()?.join(APP_SETTINGS_DIR).join(SETTINGS_FILE_NAME)),
+        SettingsScope::User => {
+            let directory = std::env::var_os("DAILY_USER_SETTINGS_DIR").map(PathBuf::from)
+                .filter(|path| path.is_absolute());
+            Ok(directory.unwrap_or(home_dir()?.join(APP_SETTINGS_DIR)).join(SETTINGS_FILE_NAME))
+        }
         SettingsScope::Project => Ok(project_root.join(APP_SETTINGS_DIR).join(SETTINGS_FILE_NAME)),
         SettingsScope::Local => Ok(project_root
             .join(APP_SETTINGS_DIR)

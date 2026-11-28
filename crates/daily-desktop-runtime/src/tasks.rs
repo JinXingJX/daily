@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const LEASE_SECONDS: u64 = 45;
@@ -115,7 +115,10 @@ fn artifact_reference(result: &Value) -> Option<Value> {
     Some(json!({"viewId":view_id, "title":title, "target":{"kind":kind, "id":id}}))
 }
 
-pub(crate) struct TaskStore(Mutex<Connection>);
+pub(crate) struct TaskStore {
+    conn: Mutex<Connection>,
+    notify: Arc<tokio::sync::Notify>,
+}
 
 impl TaskStore {
     pub(crate) fn open(root: &Path) -> Result<Self, String> {
@@ -132,11 +135,25 @@ impl TaskStore {
                 "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
              CREATE TABLE IF NOT EXISTS worker_requests (owner TEXT NOT NULL, key TEXT NOT NULL, request TEXT NOT NULL, session TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(owner,key));
              CREATE TABLE IF NOT EXISTS worker_outbox (cursor INTEGER PRIMARY KEY,task TEXT NOT NULL,parent INTEGER NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS router_inbox (
+               cursor INTEGER PRIMARY KEY AUTOINCREMENT, session INTEGER NOT NULL, source TEXT NOT NULL,
+               payload TEXT NOT NULL, receipt INTEGER, consumed INTEGER NOT NULL DEFAULT 0, UNIQUE(session,source)
+             );
+             CREATE INDEX IF NOT EXISTS router_inbox_pending ON router_inbox(consumed, session, cursor);
              CREATE TABLE IF NOT EXISTS worker_manual_threads (session TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS worker_runtime (owner TEXT PRIMARY KEY, config TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS worker_threads (session TEXT PRIMARY KEY, owner TEXT NOT NULL, role TEXT NOT NULL, scope TEXT NOT NULL);
              CREATE INDEX IF NOT EXISTS worker_objects ON worker_threads(owner,role,scope);
+             CREATE TABLE IF NOT EXISTS worker_view_threads (
+               session TEXT PRIMARY KEY, owner TEXT NOT NULL, object TEXT NOT NULL, source INTEGER NOT NULL,
+               UNIQUE(owner,object,source)
+             );
              CREATE TABLE IF NOT EXISTS worker_messages (task TEXT PRIMARY KEY, session TEXT NOT NULL, parent INTEGER, origin_turn INTEGER);
              CREATE INDEX IF NOT EXISTS worker_parents ON worker_messages(parent,session);
+             CREATE TABLE IF NOT EXISTS worker_agent_turns (session INTEGER NOT NULL, turn INTEGER NOT NULL, message INTEGER NOT NULL UNIQUE, PRIMARY KEY(session,turn));
+             CREATE TABLE IF NOT EXISTS worker_questions (id TEXT PRIMARY KEY, session INTEGER NOT NULL, turn INTEGER NOT NULL,
+               question TEXT NOT NULL, provider_call TEXT NOT NULL, answer TEXT, delivered INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS worker_question_turn ON worker_questions(session,turn);
              CREATE TABLE IF NOT EXISTS capability_calls (
                id TEXT PRIMARY KEY, session INTEGER NOT NULL, turn INTEGER NOT NULL,
                owner TEXT NOT NULL, payload TEXT NOT NULL, task TEXT,
@@ -195,7 +212,10 @@ impl TaskStore {
                 .map_err(err)?;
         }
         connection.execute_batch("CREATE INDEX IF NOT EXISTS task_status ON tasks(json_extract(summary,'$.status')); PRAGMA user_version=1;").map_err(err)?;
-        let store = Self(Mutex::new(connection));
+        let store = Self {
+            conn: Mutex::new(connection),
+            notify: Arc::new(tokio::sync::Notify::new()),
+        };
         store.transaction(|db| {
             for mut task in running(db)? {
                 if matches!(task.status.as_str(), "running" | "cancelling") {
@@ -212,14 +232,37 @@ impl TaskStore {
         Ok(store)
     }
 
+    pub(crate) fn notify_handle(&self) -> Arc<tokio::sync::Notify> {
+        self.notify.clone()
+    }
+
+    /// Read-only access to the SQLite connection without waking change waiters.
+    pub(crate) fn query<T>(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let connection = self
+            .conn
+            .lock()
+            .map_err(|_| "Task storage is unavailable.")?;
+        action(&connection)
+    }
+
     pub(crate) fn transaction<T>(
         &self,
         action: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut connection = self.0.lock().map_err(|_| "Task storage is unavailable.")?;
-        let tx = connection.transaction().map_err(err)?;
-        let result = action(&tx)?;
-        tx.commit().map_err(err)?;
+        let result = {
+            let mut connection = self
+                .conn
+                .lock()
+                .map_err(|_| "Task storage is unavailable.")?;
+            let tx = connection.transaction().map_err(err)?;
+            let result = action(&tx)?;
+            tx.commit().map_err(err)?;
+            result
+        };
+        self.notify.notify_waiters();
         Ok(result)
     }
 
@@ -458,15 +501,20 @@ pub(crate) fn handle_rpc(
             {
                 return Err("Task kinds are invalid.".into());
             }
-            if running(db)?.len() >= MAX_ACTIVE {
-                return Ok(Value::Null);
-            }
+            let active = running(db)?;
             for mut task in queued(db, plugin)? {
                 if task.status != "queued"
                     || !kinds
                         .iter()
                         .any(|kind| kind.as_str() == Some(task.kind.as_str()))
                 {
+                    continue;
+                }
+                let managed = task.kind == crate::workers::AGENT_KIND && task.plugin_id == crate::workers::CUSTOM;
+                let available = active.iter().filter(|current| {
+                    (current.kind == crate::workers::AGENT_KIND && current.plugin_id == crate::workers::CUSTOM) == managed
+                }).count() < MAX_ACTIVE;
+                if !available {
                     continue;
                 }
                 let blocked: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM worker_messages m JOIN worker_messages other ON other.session=m.session JOIN tasks t ON t.id=other.task WHERE m.task=? AND other.task!=m.task AND (json_extract(t.summary,'$.status') IN ('running','cancelling','waiting_input') OR (other.rowid<m.rowid AND json_extract(t.summary,'$.status')='queued')))", [&task.id], |r| r.get(0)).map_err(err)?;
@@ -499,8 +547,11 @@ pub(crate) fn handle_rpc(
                         return Ok(task.snapshot());
                     }
                 }
-                "tasks.retry" | "tasks.resume" => {
-                    let valid = if method == "tasks.resume" {
+                "tasks.retry" | "tasks.resume" | "tasks.resume_worker" => {
+                    let valid = if method == "tasks.resume_worker" {
+                        plugin == crate::workers::CUSTOM && task.kind == crate::workers::AGENT_KIND
+                            && matches!(task.status.as_str(), "waiting_input" | "interrupted")
+                    } else if method == "tasks.resume" {
                         task.status == "waiting_input"
                     } else {
                         matches!(task.status.as_str(), "interrupted" | "failed" | "cancelled")
@@ -533,7 +584,7 @@ pub(crate) fn handle_rpc(
                     task.status = "queued".into();
                     task.error = None;
                     task.lease_token = None;
-                    if method == "tasks.resume" {
+                    if matches!(method, "tasks.resume" | "tasks.resume_worker") {
                         task.resume = payload.get("input").cloned().unwrap_or(Value::Null);
                     }
                 }
@@ -754,6 +805,29 @@ mod tests {
     }
     fn auth(claim: &Value) -> Value {
         json!({"taskId":claim["task"]["id"],"leaseToken":claim["leaseToken"]})
+    }
+
+    #[test]
+    fn waiting_workers_and_running_workers_leave_capacity_for_plugin_tools() {
+        let store = TaskStore::open(&root()).unwrap();
+        for ordinal in 0..5 {
+            store
+                .rpc(crate::workers::CUSTOM, "tasks.submit", json!({
+                    "kind":crate::workers::AGENT_KIND, "requestKey":format!("worker-{ordinal}"), "input":{}
+                }))
+                .unwrap();
+        }
+        let claim_worker = || store.rpc(crate::workers::CUSTOM, "tasks.claim",
+            json!({"kinds":[crate::workers::AGENT_KIND]})).unwrap();
+        let workers = (0..MAX_ACTIVE).map(|_| claim_worker()).collect::<Vec<_>>();
+        assert!(workers.iter().all(|worker| !worker.is_null()));
+        assert!(claim_worker().is_null());
+        let job = submit(&store, "write-through-worker");
+        assert_eq!(claim(&store)["task"]["id"], job["id"]);
+        let mut completion = auth(&workers[0]);
+        completion["status"] = json!("waiting_input");
+        store.rpc(crate::workers::CUSTOM, "tasks.finish", completion).unwrap();
+        assert!(!claim_worker().is_null());
     }
 
     #[test]

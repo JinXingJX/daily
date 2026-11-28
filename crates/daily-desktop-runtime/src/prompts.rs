@@ -100,6 +100,27 @@ fn load_user(db: &Connection, id: &str) -> Result<Option<Prompt>, String> {
         .transpose()
 }
 
+pub(crate) fn all_personal_prompts() -> Result<Vec<(String, String, String, String)>, String> {
+    let path = user_path()?;
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let db = user_db()?;
+    let mut statement = db
+        .prepare("SELECT data FROM prompts ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let data = row.map_err(|e| e.to_string())?;
+        let prompt: Prompt = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        out.push((prompt.id, prompt.title, prompt.summary, prompt.body));
+    }
+    Ok(out)
+}
+
 pub(crate) fn list(store: &AgentStore, input: Value) -> Result<Value, String> {
     let mut prompts = plugin_prompts(store)?;
     if user_path()?.is_file() {

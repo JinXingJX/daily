@@ -2,6 +2,9 @@ use crate::agent::types::{
     default_auth_config_id, AgentAppConfig, AgentHookConfig, AgentHookMode, CreateAgentAppInput,
     UpdateAgentAppInput,
 };
+use crate::harness::{
+    HarnessConfig, HarnessKind, HarnessPermissionMode, DEFAULT_NATIVE_HARNESS_ID,
+};
 use crate::model::{normalize_provider_model, ModelConfig};
 use crate::state::{
     normalize_name, validate_name, AppState, MAX_AGENT_APPS, MAX_AGENT_REFERENCES,
@@ -202,6 +205,32 @@ pub(crate) fn validate_hook_graph(agent_apps: &[AgentAppConfig]) -> Result<(), S
     Ok(())
 }
 
+pub(crate) fn resolve_harness_binding(
+    harness_id: Option<&str>,
+    harness_kind: Option<HarnessKind>,
+    harnesses: &[HarnessConfig],
+) -> (HarnessKind, String, Option<HarnessConfig>) {
+    if let Some(id) = harness_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = harnesses.iter().find(|h| h.id == id) {
+            return (found.kind, found.id.clone(), Some(found.clone()));
+        }
+    }
+    if let Some(kind) = harness_kind {
+        if let Some(found) = harnesses.iter().find(|h| h.kind == kind) {
+            return (found.kind, found.id.clone(), Some(found.clone()));
+        }
+        return (kind, kind.default_harness_id().to_string(), None);
+    }
+    (
+        HarnessKind::DailyNative,
+        DEFAULT_NATIVE_HARNESS_ID.to_string(),
+        harnesses
+            .iter()
+            .find(|h| h.id == DEFAULT_NATIVE_HARNESS_ID)
+            .cloned(),
+    )
+}
+
 impl AppState {
     pub fn create_agent_app(
         &mut self,
@@ -222,19 +251,51 @@ impl AppState {
             &input.on_finish_hook,
         )?;
         let agent_id = self.next_agent_app_id;
+        let (harness_kind, harness_id, harness_cfg) = resolve_harness_binding(
+            input.harness_id.as_deref(),
+            input.harness_kind,
+            &self.settings.effective.harnesses,
+        );
         let auth_config_id =
             normalize_auth_config_id(input.auth_config_id.as_deref(), &self.model_config);
         let auth_config = auth_config_for_id(&self.model_config, &auth_config_id);
+        let model = if harness_kind.is_acp() {
+            let trimmed = input.model.trim();
+            if trimmed.is_empty() {
+                harness_cfg
+                    .as_ref()
+                    .map(|h| h.default_model.clone())
+                    .unwrap_or_default()
+            } else {
+                trimmed.to_string()
+            }
+        } else {
+            normalize_provider_model(
+                auth_config.provider_kind,
+                &normalize_name(&input.model, auth_config.default_model.as_str()),
+            )
+        };
+        let thought_level = input
+            .thought_level
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let permission_mode = input.permission_mode.unwrap_or_else(|| {
+            harness_cfg
+                .as_ref()
+                .map(|h| h.permission_mode)
+                .unwrap_or(HarnessPermissionMode::Supervised)
+        });
         let agent = AgentAppConfig {
             id: agent_id,
             name: normalize_name(&input.name, "Agent"),
             system_prompt: input.system_prompt.trim().to_string(),
+            harness_kind,
+            harness_id,
             provider_kind: auth_config.provider_kind,
             auth_config_id,
-            model: normalize_provider_model(
-                auth_config.provider_kind,
-                &normalize_name(&input.model, auth_config.default_model.as_str()),
-            ),
+            model,
+            thought_level,
+            permission_mode,
             temperature: input.temperature.clamp(0.0, 2.0),
             mounted_plugin_ids: self
                 .plugins
@@ -271,17 +332,45 @@ impl AppState {
         };
         let mut next_agent_apps = self.agent_apps.clone();
         let agent = &mut next_agent_apps[agent_index];
+        let (harness_kind, harness_id, harness_cfg) = resolve_harness_binding(
+            input.harness_id.as_deref().or(Some(&agent.harness_id)),
+            input.harness_kind.or(Some(agent.harness_kind)),
+            &self.settings.effective.harnesses,
+        );
         let auth_config_id =
             normalize_auth_config_id(input.auth_config_id.as_deref(), &self.model_config);
         let auth_config = auth_config_for_id(&self.model_config, &auth_config_id);
         agent.name = normalize_name(&input.name, "Agent");
         agent.system_prompt = input.system_prompt.trim().to_string();
+        agent.harness_kind = harness_kind;
+        agent.harness_id = harness_id;
         agent.provider_kind = auth_config.provider_kind;
         agent.auth_config_id = auth_config_id;
-        agent.model = normalize_provider_model(
-            auth_config.provider_kind,
-            &normalize_name(&input.model, auth_config.default_model.as_str()),
-        );
+        agent.model = if harness_kind.is_acp() {
+            let trimmed = input.model.trim();
+            if trimmed.is_empty() {
+                harness_cfg
+                    .as_ref()
+                    .map(|h| h.default_model.clone())
+                    .unwrap_or_default()
+            } else {
+                trimmed.to_string()
+            }
+        } else {
+            normalize_provider_model(
+                auth_config.provider_kind,
+                &normalize_name(&input.model, auth_config.default_model.as_str()),
+            )
+        };
+        if input.thought_level.is_some() {
+            agent.thought_level = input
+                .thought_level
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+        }
+        if let Some(mode) = input.permission_mode {
+            agent.permission_mode = mode;
+        }
         agent.temperature = input.temperature.clamp(0.0, 2.0);
         agent.mounted_plugin_ids = self
             .plugins
@@ -350,6 +439,99 @@ impl AppState {
         session.agent_app_id = agent_app_id;
         session.updated_at = unix_timestamp();
         Ok(())
+    }
+
+    pub fn set_session_runtime(
+        &mut self,
+        input: &crate::harness::SetSessionRuntimeInput,
+    ) -> Result<String, String> {
+        let harnesses = self.settings.effective.harnesses.clone();
+        let existing_harness_id = self
+            .session(input.session_id)
+            .ok_or_else(|| "Session was not found.".to_string())?
+            .harness_id
+            .clone()
+            .unwrap_or_else(|| self.settings.effective.default_harness_id.clone());
+
+        let target_harness_id = input
+            .harness_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing_harness_id)
+            .to_string();
+
+        let harness = harnesses
+            .iter()
+            .find(|h| h.id == target_harness_id)
+            .cloned()
+            .ok_or_else(|| format!("Harness '{target_harness_id}' was not found."))?;
+
+        let harness_changed = target_harness_id != existing_harness_id;
+        let auth_config_id = if !harness.kind.is_acp() {
+            input
+                .auth_config_id
+                .as_deref()
+                .map(|id| normalize_auth_config_id(Some(id), &self.model_config))
+        } else {
+            None
+        };
+        let requested_model = input
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let requested_thought = input
+            .thought_level
+            .as_deref()
+            .map(|value| value.trim().to_string());
+
+        let default_native_auth_id = self.model_config.auth_config_id.clone();
+        let default_native_model = self.model_config.model.clone();
+
+        let session = self
+            .session_mut(input.session_id)
+            .ok_or_else(|| "Session was not found.".to_string())?;
+        session.harness_id = Some(harness.id.clone());
+
+        if harness_changed {
+            // Reset external ACP session binding when switching harnesses.
+            session.external_harness_id = None;
+            session.external_session_id = None;
+            session.permission_mode = Some(input.permission_mode.unwrap_or(harness.permission_mode));
+            if harness.kind.is_acp() {
+                session.auth_config_id = None;
+                session.model = requested_model
+                    .or_else(|| (!harness.default_model.trim().is_empty()).then(|| harness.default_model.clone()));
+                session.thought_level = match requested_thought {
+                    Some(level) => (!level.is_empty()).then_some(level),
+                    None => harness.default_thought_level.clone(),
+                };
+            } else {
+                session.auth_config_id = auth_config_id.or(Some(default_native_auth_id));
+                session.model = requested_model.or(Some(default_native_model));
+                session.thought_level = match requested_thought {
+                    Some(level) => (!level.is_empty()).then_some(level),
+                    None => harness.default_thought_level.clone(),
+                };
+            }
+        } else {
+            if let Some(auth_id) = auth_config_id {
+                session.auth_config_id = Some(auth_id);
+            }
+            if let Some(model) = requested_model {
+                session.model = Some(model);
+            }
+            if let Some(level) = requested_thought {
+                session.thought_level = (!level.is_empty()).then_some(level);
+            }
+            if let Some(mode) = input.permission_mode {
+                session.permission_mode = Some(mode);
+            }
+        }
+        session.updated_at = unix_timestamp();
+        Ok(harness.id)
     }
 
     #[allow(dead_code)]

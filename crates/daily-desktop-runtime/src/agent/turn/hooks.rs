@@ -1,4 +1,4 @@
-use crate::agent::turn::prompt::{effective_agent_config, effective_model_config};
+use crate::agent::composition::AgentSpec;
 use crate::agent::{
     apply_event_delta, drive_turn, AgentEvent, AgentHookConfig, AgentHookMode, AgentHookPhase,
     AgentStore, DialogueMessage, DriveTurnResult, MemoryEntry, TurnDelta, TurnPatch,
@@ -92,7 +92,7 @@ pub(crate) fn set_hook_runtime_state(
         }
         state.runtime_status = strategy_text.clone();
         state.persist_session(&store.project_root, session_id)?;
-        build_turn_delta(
+        let delta = build_turn_delta(
             &state,
             session_id,
             turn_id,
@@ -102,7 +102,8 @@ pub(crate) fn set_hook_runtime_state(
                 ..TurnPatch::default()
             },
             Vec::new(),
-        )
+        );
+        state.stamp_delta(delta)
     };
     emit_turn_delta(app, delta)
 }
@@ -153,7 +154,7 @@ pub(crate) fn append_hook_report(
             steps = Some(turn.steps.clone());
         }
         state.persist_session(&store.project_root, session_id)?;
-        build_turn_delta(
+        let delta = build_turn_delta(
             &state,
             session_id,
             turn_id,
@@ -167,7 +168,8 @@ pub(crate) fn append_hook_report(
                 role: agent::MessageRole::Assistant,
                 content: block,
             }],
-        )
+        );
+        state.stamp_delta(delta)
     };
     emit_turn_delta(app, delta)
 }
@@ -214,7 +216,7 @@ pub(crate) fn append_hook_error_message(
             steps = Some(turn.steps.clone());
         }
         state.persist_session(&store.project_root, session_id)?;
-        build_turn_delta(
+        let delta = build_turn_delta(
             &state,
             session_id,
             turn_id,
@@ -228,7 +230,8 @@ pub(crate) fn append_hook_error_message(
                 role: agent::MessageRole::Assistant,
                 content: message,
             }],
-        )
+        );
+        state.stamp_delta(delta)
     };
     emit_turn_delta(app, delta)
 }
@@ -254,7 +257,7 @@ pub(crate) fn finalize_turn_after_hooks(
         }
         state.complete_turn(session_id);
         state.persist_session(&store.project_root, session_id)?;
-        build_turn_delta(
+        let delta = build_turn_delta(
             &state,
             session_id,
             turn_id,
@@ -264,7 +267,8 @@ pub(crate) fn finalize_turn_after_hooks(
                 ..TurnPatch::default()
             },
             Vec::new(),
-        )
+        );
+        state.stamp_delta(delta)
     };
     emit_turn_delta(app, delta)
 }
@@ -293,7 +297,7 @@ pub(crate) fn fail_turn_with_message(
             },
         );
         state.persist_session(&store.project_root, session_id)?;
-        delta
+        delta.map(|delta| state.stamp_delta(delta))
     };
     if let Some(delta) = delta {
         emit_turn_delta(app, delta)?;
@@ -307,7 +311,6 @@ pub(crate) fn fail_turn_with_message(
 pub(crate) struct HookContext {
     pub(crate) dialogue: Vec<DialogueMessage>,
     pub(crate) memory: Vec<MemoryEntry>,
-    pub(crate) workspace_root: Option<std::path::PathBuf>,
     pub(crate) agent_apps: Vec<agent::AgentAppConfig>,
     pub(crate) manifests: Vec<PluginManifestView>,
     pub(crate) base_agent_config: agent::AgentConfig,
@@ -326,7 +329,6 @@ pub(crate) async fn execute_hook_phase(
     let HookContext {
         dialogue,
         memory,
-        workspace_root,
         agent_apps,
         manifests,
         base_agent_config,
@@ -367,7 +369,6 @@ pub(crate) async fn execute_hook_phase(
                             images.to_vec(),
                             dialogue.to_vec(),
                             memory.to_vec(),
-                            workspace_root.clone(),
                             agent_app,
                             manifests.to_vec(),
                             base_agent_config.clone(),
@@ -399,7 +400,6 @@ pub(crate) async fn execute_hook_phase(
                     images.to_vec(),
                     dialogue.to_vec(),
                     memory.to_vec(),
-                    workspace_root.clone(),
                     agent_app,
                     manifests.to_vec(),
                     base_agent_config.clone(),
@@ -456,22 +456,25 @@ pub(crate) async fn execute_hook_agent(
     images: Vec<ModelInlineImage>,
     dialogue: Vec<DialogueMessage>,
     memory: Vec<MemoryEntry>,
-    workspace_root: Option<std::path::PathBuf>,
     agent_app: agent::AgentAppConfig,
     manifests: Vec<PluginManifestView>,
     base_agent_config: agent::AgentConfig,
     base_model_config: model::ModelConfig,
     execution: daily_agent_core::RunContext,
 ) -> HookAgentCard {
-    let model_config = effective_model_config(&base_model_config, Some(&agent_app));
+    let spec = AgentSpec::for_embedded(Some(&agent_app));
+    let mut model_config = spec.model(&base_model_config);
+    model_config.max_output_tokens = model_config.max_output_tokens.min(1000);
+    let mut config = spec.agent_config(&base_agent_config, &manifests);
+    config.max_iterations = 1;
     let runtime_input = TurnRuntimeInput {
-            capability_resume: None,
+        capability_resume: None,
         host_tools: Vec::new(),
         execution: Some(execution),
         runtime_checkpoint: None,
-        agent: effective_agent_config(&base_agent_config, Some(&agent_app), &manifests),
+        agent: config,
+        workspace_root: None,
         model: model_config.clone(),
-        workspace_root,
         dialogue,
         history_summary: None,
         memory,

@@ -438,7 +438,7 @@ pub(super) fn plugin_task_model(
             .iter()
             .find(|agent| agent.id == agent_id)
     });
-    let mut model = effective_model_config(&app_state.model_config, agent_app);
+    let mut model = AgentSpec::for_embedded(agent_app).model(&app_state.model_config);
     if let Some(selection) = &task.model {
         apply_model_selection(&mut model, selection)?;
     }

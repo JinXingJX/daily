@@ -95,7 +95,7 @@ fn plugin_event_view_parsers_for_turn(
 
 fn event_session_turn(event: &AgentEvent) -> Option<(u64, u64)> {
     match event {
-        AgentEvent::SettingsApplied { .. } => None,
+        AgentEvent::SettingsApplied { .. } | AgentEvent::AcpSessionOpened { .. } => None,
         AgentEvent::TurnStarted {
             session_id,
             turn_id,
@@ -217,7 +217,7 @@ struct EventViewProbe<'a> {
 
 fn event_view_probe(event: &AgentEvent) -> Option<EventViewProbe<'_>> {
     match event {
-        AgentEvent::SettingsApplied { .. } => None,
+        AgentEvent::SettingsApplied { .. } | AgentEvent::AcpSessionOpened { .. } => None,
         AgentEvent::TurnStarted { .. } => Some(EventViewProbe {
             kind: "runtime",
             status: "in_progress",
@@ -406,7 +406,7 @@ fn manifest_event_view_content(
             error.clone(),
             AgentEventViewMergeStrategy::Replace,
         ),
-        AgentEvent::SettingsApplied { .. } => (
+        AgentEvent::SettingsApplied { .. } | AgentEvent::AcpSessionOpened { .. } => (
             "settings".into(),
             String::new(),
             String::new(),
@@ -423,7 +423,10 @@ impl AgentEventViewParser for DefaultAgentEventViewParser {
     }
 
     fn supports(&self, event: &AgentEvent) -> bool {
-        !matches!(event, AgentEvent::SettingsApplied { .. })
+        !matches!(
+            event,
+            AgentEvent::SettingsApplied { .. } | AgentEvent::AcpSessionOpened { .. }
+        )
     }
 
     fn parse(&self, event: &AgentEvent) -> Vec<AgentEventViewPatch> {
@@ -631,7 +634,7 @@ impl AgentEventViewParser for DefaultAgentEventViewParser {
                 })),
                 AgentEventViewMergeStrategy::Replace,
             )],
-            AgentEvent::SettingsApplied { .. } => Vec::new(),
+            AgentEvent::SettingsApplied { .. } | AgentEvent::AcpSessionOpened { .. } => Vec::new(),
         }
     }
 }

@@ -16,6 +16,9 @@ use std::time::Duration;
 pub(crate) const WORKSPACE_LIST_TOOL_ID: &str = "workspace.list";
 pub(crate) const WORKSPACE_READ_TOOL_ID: &str = "workspace.read";
 pub(crate) const WORKSPACE_SEARCH_TOOL_ID: &str = "workspace.search";
+pub(crate) const BOARD_LIST_TOOL_ID: &str = "board.list";
+pub(crate) const BOARD_READ_TOOL_ID: &str = "board.read";
+pub(crate) const BOARD_PROPOSE_TOOL_ID: &str = "board.propose";
 
 const MAX_LIST_ENTRIES: usize = 500;
 const MAX_READ_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -36,7 +39,10 @@ pub(crate) fn workspace_tools(root: &Path) -> Vec<AgentTool> {
     let list_root = root.to_path_buf();
     let read_root = root.to_path_buf();
     let search_root = root.to_path_buf();
-    vec![
+    let board_list_root = root.to_path_buf();
+    let board_read_root = root.to_path_buf();
+    let board_propose_root = root.to_path_buf();
+    let mut tools = vec![
         AgentTool::blocking(
             WORKSPACE_LIST_TOOL_ID,
             "List workspace directory",
@@ -94,10 +100,68 @@ pub(crate) fn workspace_tools(root: &Path) -> Vec<AgentTool> {
                 ))
             },
         ),
+        AgentTool::blocking(
+            BOARD_LIST_TOOL_ID,
+            "List workspace spatial boards",
+            "Lists all spatial co-working boards in this workspace.",
+            json!({ "type": "object", "properties": {} }),
+            move |_call, _cancel| {
+                completed(
+                    crate::boards::list(&board_list_root)
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+                )
+            },
+        ),
+        AgentTool::blocking(
+            BOARD_READ_TOOL_ID,
+            "Read workspace spatial board",
+            "Reads a spatial board's nodes, sovereignty locks (including human_locked), and connecting edges.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Board id. Defaults to \"main\"." }
+                }
+            }),
+            move |call, _cancel| {
+                let id = string_arg(&call, "id").unwrap_or(crate::boards::DEFAULT_BOARD_ID);
+                completed(
+                    crate::boards::get_doc(&board_read_root, id)
+                        .and_then(|d| serde_json::to_string_pretty(&d).map_err(|e| e.to_string())),
+                )
+            },
+        ),
     ]
     .into_iter()
     .map(|tool| tool.parallel_safe().with_timeout(TOOL_TIMEOUT))
-    .collect()
+    .collect::<Vec<_>>();
+
+    // board.propose mutates the board in the AgentProvisional ghost layer, so it is serialized.
+    tools.push(
+        AgentTool::blocking(
+            BOARD_PROPOSE_TOOL_ID,
+            "Propose provisional nodes and edges on a spatial board",
+            "Adds or updates provisional nodes and evidence edges on a spatial board without overwriting human_locked nodes.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "boardId": { "type": "string", "description": "Target board id. Defaults to \"main\"." },
+                    "nodes": { "type": "array", "description": "Provisional nodes to place on the board." },
+                    "edges": { "type": "array", "description": "Provisional edges linking nodes on the board." }
+                }
+            }),
+            move |call, _cancel| {
+                let parsed = serde_json::from_value(call.input.clone())
+                    .map_err(|e| format!("Invalid board.propose input: {e}"));
+                completed(parsed.and_then(|input| {
+                    crate::boards::apply_proposal(&board_propose_root, input)
+                        .and_then(|d| serde_json::to_string_pretty(&d).map_err(|e| e.to_string()))
+                }))
+            },
+        )
+        .with_timeout(TOOL_TIMEOUT),
+    );
+
+    tools
 }
 
 fn completed(result: Result<String, String>) -> Result<AgentToolExecution, String> {
