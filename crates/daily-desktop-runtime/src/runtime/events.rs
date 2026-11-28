@@ -141,7 +141,7 @@ pub(crate) fn emit_snapshot(
             APP_EVENT_NAME,
             AppEventEnvelope {
                 payload: AppEventPayload::Snapshot {
-                    snapshot: snapshot.clone(),
+                    snapshot: Box::new(snapshot.clone()),
                 },
             },
         );
@@ -180,7 +180,9 @@ pub(crate) fn emit_turn_delta(app: &RuntimeContext, delta: TurnDelta) -> Result<
         return app.emit(
             APP_EVENT_NAME,
             AppEventEnvelope {
-                payload: AppEventPayload::TurnDelta { delta },
+                payload: AppEventPayload::TurnDelta {
+                    delta: Box::new(delta),
+                },
             },
         );
     }

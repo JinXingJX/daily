@@ -17,7 +17,7 @@ let task = AgentTask::new("assistant", Arc::new(model), user_prompt);
 let result = run_agent_task(task, |_| Ok(())).await?;
 ```
 
-The `login` feature enables the unofficial Codex CLI and Antigravity login adapters, their credential discovery/refresh, and authentication status helpers. It is off by default; Daily desktop explicitly enables it. API-key Responses calls use the shared Responses protocol engine without compiling the CLI credential module in a default build. See [subscription adapters](../../docs/subscription-adapters.md) before enabling login adapters. The `ts` feature provides derives; shared exports are owned by the desktop protocol generator.
+The `login` feature enables the unofficial Codex CLI login adapter, its credential discovery/refresh, and authentication status helpers. It is off by default; Daily desktop explicitly enables it. API-key Responses calls use the shared Responses protocol engine without compiling the CLI credential module in a default build. See [subscription adapters](../../docs/subscription-adapters.md) before enabling login adapters. The `ts` feature provides derives; shared exports are owned by the desktop protocol generator.
 
 The repository's deterministic local simulation can exercise the SDK/provider path without real credentials:
 

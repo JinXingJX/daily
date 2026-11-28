@@ -1,4 +1,4 @@
-//! Shared Gemini wire-format helpers used by both the Gemini API and Antigravity adapters.
+//! Gemini wire-format helpers for the Gemini API adapter.
 
 use crate::{ModelStopReason, ModelUsage};
 use serde_json::{json, Value};

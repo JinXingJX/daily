@@ -34,8 +34,8 @@ pub struct AppEventEnvelope {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AppEventPayload {
-    Snapshot { snapshot: AppSnapshot },
-    TurnDelta { delta: TurnDelta },
+    Snapshot { snapshot: Box<AppSnapshot> },
+    TurnDelta { delta: Box<TurnDelta> },
 }
 
 #[derive(Clone, Serialize)]

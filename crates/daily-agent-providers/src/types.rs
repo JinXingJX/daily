@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_CODEX_AUTH_CONFIG_ID: &str = "codex-default";
-pub const DEFAULT_ANTIGRAVITY_AUTH_CONFIG_ID: &str = "antigravity-default";
-pub const DEFAULT_ANTIGRAVITY_URL: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal";
 pub const DEFAULT_CODEX_URL: &str = "https://chatgpt.com/backend-api/codex";
 pub const DEFAULT_OPENAI_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_ANTHROPIC_URL: &str = "https://api.anthropic.com/v1";
@@ -57,17 +55,15 @@ pub enum ModelProviderKind {
     GeminiApi,
     CodexApiKey,
     CodexLogin,
-    AntigravityLogin,
 }
 
 impl ModelProviderKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::OpenAiCompatible,
         Self::AnthropicMessages,
         Self::GeminiApi,
         Self::CodexApiKey,
         Self::CodexLogin,
-        Self::AntigravityLogin,
     ];
 
     pub fn label(self) -> &'static str {
@@ -77,7 +73,6 @@ impl ModelProviderKind {
             Self::GeminiApi => "Gemini API",
             Self::CodexApiKey => "Codex API (Responses)",
             Self::CodexLogin => "Codex Login",
-            Self::AntigravityLogin => "Antigravity Login",
         }
     }
 
@@ -88,7 +83,6 @@ impl ModelProviderKind {
             Self::GeminiApi => "gemini",
             Self::CodexApiKey => "codex-api",
             Self::CodexLogin => "codex",
-            Self::AntigravityLogin => "antigravity",
         }
     }
 
@@ -111,7 +105,6 @@ impl ModelProviderKind {
             Self::AnthropicMessages => DEFAULT_ANTHROPIC_URL,
             Self::GeminiApi => DEFAULT_GEMINI_URL,
             Self::CodexLogin => DEFAULT_CODEX_URL,
-            Self::AntigravityLogin => DEFAULT_ANTIGRAVITY_URL,
         }
     }
 
@@ -121,7 +114,7 @@ impl ModelProviderKind {
             Self::OpenAiCompatible | Self::CodexApiKey => &["OPENAI_API_KEY"],
             Self::AnthropicMessages => &["ANTHROPIC_API_KEY"],
             Self::GeminiApi => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-            Self::CodexLogin | Self::AntigravityLogin => &[],
+            Self::CodexLogin => &[],
         }
     }
 }

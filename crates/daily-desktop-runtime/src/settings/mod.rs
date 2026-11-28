@@ -28,9 +28,13 @@ const SETTINGS_FILE_NAME: &str = "settings.json";
 const LOCAL_SETTINGS_FILE_NAME: &str = "settings.local.json";
 const MAX_SETTINGS_FILE_BYTES: usize = 2 * 1024 * 1024;
 const USER_SETTINGS_TEMPLATE: &str = include_str!("../../defaults/user-settings.json");
-const PRECEDENCE_NOTE: &str = "Precedence: local > project > user. More specific scopes override broader ones. Provider credentials and agent harness commands are read from user and local settings only.";
+const PRECEDENCE_NOTE: &str = "Precedence: local > project > user. More specific scopes override broader ones. Provider credentials, image proxies, and agent harness commands are read from user and local settings only.";
 const PROJECT_AUTH_IGNORED: &str = "Project settings define auth.configs, which are ignored: provider endpoints and keys are only read from user or local settings so a shared repository cannot redirect your credentials.";
 const PROJECT_HARNESSES_IGNORED: &str = "Project settings define harnesses, which are ignored: external ACP harness commands are only read from user or local settings so a shared repository cannot run arbitrary binaries.";
+const PROJECT_IMAGE_PROXY_IGNORED: &str = "Project settings define image.proxy, which is ignored: image request proxies are only read from user or local settings so a shared repository cannot redirect your traffic.";
+const RETIRED_ANTIGRAVITY_LOGIN_WARNING: &str = "Skipped retired 'antigravity_login' provider configuration; use the 'Antigravity (ACP)' harness (agy acp) instead.";
+pub const DEFAULT_IMAGE_MODELS: [&str; 2] = ["gpt-image-1", "gpt-image-1-mini"];
+pub const DEFAULT_IMAGE_MODEL: &str = DEFAULT_IMAGE_MODELS[0];
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -59,9 +63,40 @@ pub struct SettingsDocument {
     pub model: ModelSettingsPatch,
     pub auth: AuthSettingsPatch,
     #[serde(default)]
+    pub image: ImageSettingsPatch,
+    #[serde(default)]
     pub default_harness_id: Option<String>,
     #[serde(default)]
     pub harnesses: Vec<HarnessConfig>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageSettingsPatch {
+    pub default_model: Option<String>,
+    pub models: Vec<String>,
+    pub proxy: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct ImageConfig {
+    pub default_model: String,
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+}
+
+impl Default for ImageConfig {
+    fn default() -> Self {
+        Self {
+            default_model: DEFAULT_IMAGE_MODEL.into(),
+            models: DEFAULT_IMAGE_MODELS.iter().map(|m| (*m).into()).collect(),
+            proxy: None,
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -108,6 +143,7 @@ pub struct SettingsView {
 pub struct EffectiveSettingsView {
     pub agent: AgentConfigView,
     pub model: ModelConfigView,
+    pub image: ImageConfig,
     pub default_harness_id: String,
     pub harnesses: Vec<HarnessConfig>,
 }
@@ -178,19 +214,28 @@ pub fn default_settings(project_root: &Path) -> Result<LoadedSettings, String> {
     let default_document = default_user_settings_document()?;
     let mut agent = AgentConfig::seeded();
     let mut model = empty_model_config();
+    let mut image = ImageConfig::default();
+    let mut warnings = Vec::new();
     apply_agent_patch(&mut agent, &default_document.agent);
     apply_model_patch(&mut model, &default_document.model);
     apply_auth_patch(&mut model, &default_document.auth);
+    apply_image_patch(
+        &mut image,
+        &default_document.image,
+        SettingsScope::User,
+        &mut warnings,
+    );
     normalize_model_selection(&mut model);
     let harnesses = normalize_harnesses(default_document.harnesses.clone());
     let default_harness_id =
         resolve_default_harness_id(default_document.default_harness_id.as_deref(), &harnesses);
     let view = SettingsView {
         precedence_note: PRECEDENCE_NOTE.into(),
-        warnings: Vec::new(),
+        warnings,
         effective: EffectiveSettingsView {
             agent: agent.view(),
             model: model.view(),
+            image,
             default_harness_id,
             harnesses,
         },
@@ -227,12 +272,13 @@ pub fn default_settings(project_root: &Path) -> Result<LoadedSettings, String> {
 pub fn load_settings(project_root: &Path) -> Result<LoadedSettings, String> {
     seed_user_settings_if_missing(project_root)?;
     protect_credential_files(project_root);
-    let mut scopes = load_scope_documents(project_root)?;
+    let mut warnings = Vec::new();
+    let mut scopes = load_scope_documents(project_root, &mut warnings)?;
     let mut agent = AgentConfig::seeded();
     let mut model = empty_model_config();
+    let mut image = ImageConfig::default();
     let mut raw_harnesses: Vec<HarnessConfig> = Vec::new();
     let mut raw_default_harness_id: Option<String> = None;
-    let mut warnings = Vec::new();
 
     // Lowest precedence to highest precedence.
     for scope in [
@@ -247,6 +293,7 @@ pub fn load_settings(project_root: &Path) -> Result<LoadedSettings, String> {
         {
             apply_agent_patch(&mut agent, &document.agent);
             apply_model_patch(&mut model, &document.model);
+            apply_image_patch(&mut image, &document.image, scope, &mut warnings);
             let mut auth = document.auth;
             if scope == SettingsScope::Project && !auth.configs.is_empty() {
                 auth.configs.clear();
@@ -281,6 +328,7 @@ pub fn load_settings(project_root: &Path) -> Result<LoadedSettings, String> {
         effective: EffectiveSettingsView {
             agent: agent.view(),
             model: model.view(),
+            image,
             default_harness_id,
             harnesses,
         },
@@ -444,6 +492,74 @@ pub(super) fn apply_model_patch(config: &mut ModelConfig, patch: &ModelSettingsP
     }
 }
 
+pub(super) fn apply_image_patch(
+    config: &mut ImageConfig,
+    patch: &ImageSettingsPatch,
+    scope: SettingsScope,
+    warnings: &mut Vec<String>,
+) {
+    let custom_models: Vec<String> = patch
+        .models
+        .iter()
+        .map(|model| model.trim())
+        .filter(|model| !model.is_empty())
+        .fold(Vec::new(), |mut acc, model| {
+            if !acc.iter().any(|existing: &String| existing == model) {
+                acc.push(model.to_string());
+            }
+            acc
+        });
+    if !custom_models.is_empty() {
+        config.models = custom_models;
+    }
+    if let Some(default_model) = patch
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        config.default_model = default_model.to_string();
+    }
+    if !config.models.iter().any(|m| m == &config.default_model) {
+        config.models.insert(0, config.default_model.clone());
+    }
+    if let Some(proxy) = patch.proxy.as_deref().map(str::trim) {
+        if scope == SettingsScope::Project {
+            if !proxy.is_empty() {
+                warnings.push(PROJECT_IMAGE_PROXY_IGNORED.to_string());
+            }
+        } else if proxy.is_empty() {
+            config.proxy = None;
+        } else {
+            match reqwest::Url::parse(proxy) {
+                Ok(url) if matches!(url.scheme(), "http" | "https") => {
+                    config.proxy = Some(proxy.to_string());
+                }
+                _ => warnings.push(format!(
+                    "Ignored invalid image.proxy '{proxy}': Daily image requests support HTTP and HTTPS proxies only."
+                )),
+            }
+        }
+    }
+}
+
+/// Drops retired `"antigravity_login"` provider entries from raw settings JSON so existing user
+/// configs continue loading cleanly after the HTTP adapter was superseded by `Antigravity (ACP)`.
+pub(super) fn strip_retired_antigravity_configs(value: &mut serde_json::Value) -> usize {
+    let Some(configs) = value
+        .get_mut("auth")
+        .and_then(|auth| auth.get_mut("configs"))
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let before = configs.len();
+    configs.retain(|item| {
+        item.get("providerKind").and_then(serde_json::Value::as_str) != Some("antigravity_login")
+    });
+    before - configs.len()
+}
+
 struct ScopeDocumentEntry {
     scope: SettingsScope,
     path: PathBuf,
@@ -452,7 +568,10 @@ struct ScopeDocumentEntry {
     document: SettingsDocument,
 }
 
-fn load_scope_documents(project_root: &Path) -> Result<Vec<ScopeDocumentEntry>, String> {
+fn load_scope_documents(
+    project_root: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<ScopeDocumentEntry>, String> {
     let mut entries = Vec::with_capacity(3);
     for scope in [
         SettingsScope::User,
@@ -463,7 +582,17 @@ fn load_scope_documents(project_root: &Path) -> Result<Vec<ScopeDocumentEntry>, 
         let exists = path.exists();
         let (content, document) = if exists {
             let raw = read_limited_utf8(&path, MAX_SETTINGS_FILE_BYTES, "settings file")?;
-            let document = match serde_json::from_str::<SettingsDocument>(&raw) {
+            let parsed = serde_json::from_str::<serde_json::Value>(&raw).and_then(|mut value| {
+                if strip_retired_antigravity_configs(&mut value) > 0
+                    && !warnings
+                        .iter()
+                        .any(|w| w == RETIRED_ANTIGRAVITY_LOGIN_WARNING)
+                {
+                    warnings.push(RETIRED_ANTIGRAVITY_LOGIN_WARNING.to_string());
+                }
+                serde_json::from_value::<SettingsDocument>(value)
+            });
+            let document = match parsed {
                 Ok(document) => document,
                 Err(error) => {
                     eprintln!(

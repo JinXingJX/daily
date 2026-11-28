@@ -4,8 +4,6 @@
 )]
 
 pub mod anthropic;
-#[cfg(feature = "login")]
-pub mod antigravity;
 pub mod codex;
 pub mod gemini;
 pub(crate) mod gemini_wire;
@@ -22,7 +20,7 @@ pub use types::{
     codex_model_slug, default_codex_models, normalize_codex_model, normalize_provider_model,
     ModelCompletionRequest, ModelCompletionResponse, ModelConfig, ModelInlineImage, ModelMessage,
     ModelMessageRole, ModelProviderKind, ModelStopReason, ModelStreamChunk, ModelToolCall,
-    ModelToolChoice, ModelToolDefinition, ModelToolResultRef, ModelUsage, DEFAULT_ANTIGRAVITY_URL,
+    ModelToolChoice, ModelToolDefinition, ModelToolResultRef, ModelUsage,
     DEFAULT_CODEX_AUTH_CONFIG_ID, DEFAULT_CODEX_MODEL, DEFAULT_CODEX_URL, PROVIDER_ANTHROPIC,
     PROVIDER_GEMINI, PROVIDER_OPENAI_RESPONSES,
 };
@@ -66,12 +64,8 @@ pub fn adapter_for(kind: ModelProviderKind) -> Box<dyn ModelAdapter> {
         ModelProviderKind::CodexApiKey => Box::new(codex::CodexApiKeyAdapter),
         #[cfg(feature = "login")]
         ModelProviderKind::CodexLogin => Box::new(codex::CodexLoginAdapter),
-        #[cfg(feature = "login")]
-        ModelProviderKind::AntigravityLogin => Box::new(antigravity::AntigravityLoginAdapter),
         #[cfg(not(feature = "login"))]
-        ModelProviderKind::CodexLogin | ModelProviderKind::AntigravityLogin => {
-            Box::new(UnavailableLoginAdapter(kind))
-        }
+        ModelProviderKind::CodexLogin => Box::new(UnavailableLoginAdapter(kind)),
     }
 }
 

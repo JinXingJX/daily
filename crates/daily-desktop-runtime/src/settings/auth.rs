@@ -64,8 +64,7 @@ pub fn delete_auth_settings(
             .get_mut("auth")
             .and_then(serde_json::Value::as_object_mut)
             .ok_or_else(|| "User settings have no provider configurations.".to_string())?;
-        let mut configs =
-            parse_optional_array::<ModelAuthConfig>(auth.get("configs"), "auth.configs")?;
+        let mut configs = parse_auth_configs_lenient(auth.get("configs"))?;
         let before = configs.len();
         configs.retain(|config| config.id != input.id);
         if configs.len() == before {
@@ -111,10 +110,8 @@ pub(super) fn update_auth_document(
     config: ModelAuthConfig,
     select: bool,
 ) -> Result<(), String> {
-    let existing_configs = parse_optional_array::<ModelAuthConfig>(
-        root.get("auth").and_then(|auth| auth.get("configs")),
-        "auth.configs",
-    )?;
+    let existing_configs =
+        parse_auth_configs_lenient(root.get("auth").and_then(|auth| auth.get("configs")))?;
     let selected_config_id = config.id.clone();
     let selected_default_model = config.default_model.clone();
 
@@ -221,13 +218,28 @@ pub(super) fn normalize_model_selection(config: &mut ModelConfig) {
     let model = config.model.trim();
     // Followed catalogs and user-listed API models drop selections no longer in the list.
     let list_is_authoritative = selected.follow_codex
-        || selected.provider_kind == ModelProviderKind::AntigravityLogin
         || (selected.provider_kind.uses_api_key() && !selected.models.is_empty());
     if model.is_empty() || (list_is_authoritative && !selected.models.iter().any(|m| m == model)) {
         config.model = selected.default_model;
     } else {
         config.model = normalize_provider_model(selected.provider_kind, &config.model);
     }
+}
+
+fn parse_auth_configs_lenient(
+    value: Option<&serde_json::Value>,
+) -> Result<Vec<ModelAuthConfig>, String> {
+    let Some(raw) = value.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let mut filtered = raw.clone();
+    if let Some(items) = filtered.as_array_mut() {
+        items.retain(|item| {
+            item.get("providerKind").and_then(serde_json::Value::as_str)
+                != Some("antigravity_login")
+        });
+    }
+    parse_optional_array::<ModelAuthConfig>(Some(&filtered), "auth.configs")
 }
 
 fn dedupe_auth_configs(configs: Vec<ModelAuthConfig>) -> Vec<ModelAuthConfig> {

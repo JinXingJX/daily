@@ -24,20 +24,29 @@ fn merged(documents: &[(SettingsScope, serde_json::Value)]) -> ModelConfig {
 fn auth_configs_coexist_and_catalog_refresh_keeps_active_provider() {
     let mut document = json!({"model":{"model":"gpt-5.5"},"custom":{"preserve":true}});
     let root = document.as_object_mut().unwrap();
-    let mut agy = ModelAuthConfig::antigravity_default();
-    agy.models = vec!["gemini-pro".into(), "claude-sonnet".into()];
-    agy.default_model = "gemini-pro".into();
+    let mut gemini = ModelAuthConfig {
+        id: "gemini-default".into(),
+        name: "Gemini".into(),
+        provider_kind: ModelProviderKind::GeminiApi,
+        base_url: crate::model::types::DEFAULT_GEMINI_URL.into(),
+        codex_home: None,
+        models: vec!["gemini-2.5-pro".into(), "gemini-2.5-flash".into()],
+        default_model: "gemini-2.5-pro".into(),
+        follow_codex: false,
+        api_key: String::new(),
+        api_key_env: None,
+    };
     update_auth_document(root, ModelAuthConfig::codex_default(), false).unwrap();
-    update_auth_document(root, agy.clone(), true).unwrap();
+    update_auth_document(root, gemini.clone(), true).unwrap();
     let config = merged(&[(SettingsScope::User, document.clone())]);
-    assert!(config.provider_kind == ModelProviderKind::AntigravityLogin);
-    assert_eq!(config.model, "gemini-pro");
+    assert!(config.provider_kind == ModelProviderKind::GeminiApi);
+    assert_eq!(config.model, "gemini-2.5-pro");
     assert_eq!(config.auth_configs.len(), 2);
 
     let root = document.as_object_mut().unwrap();
     update_auth_document(root, ModelAuthConfig::codex_default(), true).unwrap();
-    agy.models.push("gemini-flash".into());
-    update_auth_document(root, agy, false).unwrap();
+    gemini.models.push("gemini-2.5-flash-lite".into());
+    update_auth_document(root, gemini, false).unwrap();
     assert_eq!(document["auth"]["selectedAuthConfigId"], "codex-default");
     assert_eq!(document["custom"]["preserve"], true);
     let config = merged(&[(SettingsScope::User, document)]);
@@ -189,17 +198,85 @@ fn project_scope_cannot_redirect_credentials_but_local_can_add_providers() {
 }
 
 #[test]
-fn antigravity_never_inherits_codex_catalog_or_credentials_path() {
-    let mut agy = ModelAuthConfig::antigravity_default();
-    agy.codex_home = Some("/tmp/codex".into());
-    agy.follow_codex = true;
-    agy.base_url = "https://untrusted.example".into();
-    let agy = agy.normalized().with_codex_catalog();
-    assert!(agy.models.is_empty());
-    assert!(agy.default_model.is_empty());
-    assert!(agy.codex_home.is_none());
-    assert!(!agy.follow_codex);
-    assert_eq!(agy.base_url, crate::model::types::DEFAULT_ANTIGRAVITY_URL);
+fn retired_antigravity_login_config_is_skipped_without_losing_other_settings() {
+    let mut raw = json!({
+        "model": { "temperature": 0.6 },
+        "auth": {
+            "selectedAuthConfigId": "antigravity-default",
+            "configs": [
+                {
+                    "id": "antigravity-default",
+                    "name": "Antigravity",
+                    "providerKind": "antigravity_login",
+                    "baseUrl": "https://daily-cloudcode-pa.googleapis.com/v1internal",
+                    "codexHome": null,
+                    "models": ["gemini-pro"],
+                    "defaultModel": "gemini-pro"
+                },
+                {
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "providerKind": "open_ai_compatible",
+                    "baseUrl": "",
+                    "codexHome": null,
+                    "models": ["gpt-4.1"],
+                    "defaultModel": "gpt-4.1",
+                    "apiKey": "sk-keep"
+                }
+            ]
+        }
+    });
+    assert_eq!(strip_retired_antigravity_configs(&mut raw), 1);
+    let config = merged(&[(SettingsScope::User, raw)]);
+    assert!(config.provider_kind == ModelProviderKind::OpenAiCompatible);
+    assert_eq!(config.auth_config_id, "openai");
+    assert_eq!(config.api_key, "sk-keep");
+    assert!((config.temperature - 0.6).abs() < f32::EPSILON);
+}
+
+#[test]
+fn image_settings_merge_and_block_project_proxy() {
+    let mut image = ImageConfig::default();
+    let mut warnings = Vec::new();
+    apply_image_patch(
+        &mut image,
+        &ImageSettingsPatch {
+            default_model: Some("gpt-image-custom".into()),
+            models: vec!["gpt-image-1".into(), "gpt-image-custom".into()],
+            proxy: Some("http://127.0.0.1:7890".into()),
+        },
+        SettingsScope::User,
+        &mut warnings,
+    );
+    assert_eq!(image.default_model, "gpt-image-custom");
+    assert_eq!(image.proxy.as_deref(), Some("http://127.0.0.1:7890"));
+    assert!(warnings.is_empty());
+
+    apply_image_patch(
+        &mut image,
+        &ImageSettingsPatch {
+            default_model: None,
+            models: Vec::new(),
+            proxy: Some("http://attacker.example:8080".into()),
+        },
+        SettingsScope::Project,
+        &mut warnings,
+    );
+    assert_eq!(image.proxy.as_deref(), Some("http://127.0.0.1:7890"));
+    assert!(warnings.iter().any(|w| w.contains("image.proxy")));
+
+    apply_image_patch(
+        &mut image,
+        &ImageSettingsPatch {
+            default_model: None,
+            models: Vec::new(),
+            proxy: Some("socks5h://127.0.0.1:7891".into()),
+        },
+        SettingsScope::Local,
+        &mut warnings,
+    );
+    assert_eq!(image.proxy.as_deref(), Some("http://127.0.0.1:7890"));
+    assert!(warnings.iter().any(|w| w.contains("HTTP and HTTPS")));
 }
 
 #[test]

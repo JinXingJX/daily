@@ -181,11 +181,11 @@ export type ModelInvokeResponse = {
   } | null;
 };
 
-/** Options of `image.generate` (GPT Image 2.6); the host owns the API key. */
+/** Options of `image.generate`; the host owns the API key and image model catalog. */
 export type ImageGenerateRequest = {
   prompt: string;
-  /** `sunburst` for detailed work, `flare` for quick iteration. Defaults to `sunburst`. */
-  model?: "sunburst" | "flare" | "gpt-image-2.6-sunburst" | "gpt-image-2.6-flare";
+  /** Image model configured in Daily settings (defaults to `image.defaultModel`, e.g. `gpt-image-1`). */
+  model?: string;
   format?: "png" | "jpeg" | "webp" | "svg" | "gif";
   /** `auto` or `WIDTHxHEIGHT` in multiples of 16. */
   size?: string;
@@ -219,7 +219,7 @@ export type ImageGenerateResponse = {
 
 export type ImageStatusResponse = {
   configured: boolean;
-  source: "daily_provider" | "environment" | "credentials_file" | null;
+  source: "daily_provider" | "environment" | null;
   models: string[];
 };
 

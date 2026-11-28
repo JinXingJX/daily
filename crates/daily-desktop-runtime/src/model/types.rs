@@ -28,21 +28,6 @@ fn default_follow_codex() -> bool {
 }
 
 impl ModelAuthConfig {
-    pub fn antigravity_default() -> Self {
-        Self {
-            id: DEFAULT_ANTIGRAVITY_AUTH_CONFIG_ID.into(),
-            name: "Antigravity".into(),
-            provider_kind: ModelProviderKind::AntigravityLogin,
-            base_url: DEFAULT_ANTIGRAVITY_URL.into(),
-            codex_home: None,
-            models: Vec::new(),
-            default_model: String::new(),
-            follow_codex: false,
-            api_key: String::new(),
-            api_key_env: None,
-        }
-    }
-
     pub fn codex_default() -> Self {
         Self {
             id: DEFAULT_CODEX_AUTH_CONFIG_ID.into(),
@@ -100,7 +85,6 @@ impl ModelAuthConfig {
 
     pub fn normalized(mut self) -> Self {
         match self.provider_kind {
-            ModelProviderKind::AntigravityLogin => self.normalized_antigravity(),
             ModelProviderKind::CodexLogin => self.normalized_codex(),
             kind => {
                 self.id = normalized_config_string(&self.id, &kind_slug(kind));
@@ -130,29 +114,6 @@ impl ModelAuthConfig {
                 self
             }
         }
-    }
-
-    fn normalized_antigravity(mut self) -> Self {
-        let defaults = Self::antigravity_default();
-        self.id = normalized_config_string(&self.id, &defaults.id);
-        self.name = normalized_config_string(&self.name, &defaults.name);
-        // Subscription credentials must only be sent to the Antigravity gateway.
-        self.base_url = DEFAULT_ANTIGRAVITY_URL.into();
-        self.codex_home = None;
-        self.follow_codex = false;
-        self.api_key.clear();
-        self.api_key_env = None;
-        self.models = dedupe_models(
-            self.models
-                .into_iter()
-                .map(|m| m.trim().to_owned())
-                .collect(),
-        );
-        self.default_model = self.default_model.trim().to_owned();
-        if !self.models.contains(&self.default_model) {
-            self.default_model = self.models.first().cloned().unwrap_or_default();
-        }
-        self
     }
 
     fn normalized_codex(mut self) -> Self {
@@ -187,7 +148,6 @@ impl ModelAuthConfig {
 fn kind_slug(kind: ModelProviderKind) -> String {
     match kind {
         ModelProviderKind::CodexLogin => DEFAULT_CODEX_AUTH_CONFIG_ID,
-        ModelProviderKind::AntigravityLogin => DEFAULT_ANTIGRAVITY_AUTH_CONFIG_ID,
         other => other.slug(),
     }
     .to_string()

@@ -48,8 +48,8 @@ pub(crate) fn effective_model_config(
         if !agent_app.model.trim().is_empty() {
             let requested =
                 model::normalize_provider_model(auth_config.provider_kind, &agent_app.model);
-            config.model = if auth_config.provider_kind
-                == model::ModelProviderKind::AntigravityLogin
+            config.model = if auth_config.provider_kind.uses_api_key()
+                && !auth_config.models.is_empty()
                 && !auth_config.models.contains(&requested)
             {
                 auth_config.default_model.clone()
@@ -106,10 +106,19 @@ mod tests {
     #[test]
     fn agent_auth_binding_selects_provider_without_inheriting_codex_model() {
         let mut base = model::ModelConfig::seeded();
-        let mut agy = model::ModelAuthConfig::antigravity_default();
-        agy.models = vec!["gemini-pro".into(), "claude-sonnet".into()];
-        agy.default_model = "gemini-pro".into();
-        base.auth_configs.push(agy.clone());
+        let gemini = model::ModelAuthConfig {
+            id: "gemini-default".into(),
+            name: "Gemini".into(),
+            provider_kind: model::ModelProviderKind::GeminiApi,
+            base_url: model::types::DEFAULT_GEMINI_URL.into(),
+            codex_home: None,
+            models: vec!["gemini-2.5-pro".into(), "gemini-2.5-flash".into()],
+            default_model: "gemini-2.5-pro".into(),
+            follow_codex: false,
+            api_key: String::new(),
+            api_key_env: None,
+        };
+        base.auth_configs.push(gemini.clone());
         let mut state = crate::runtime::DailyRuntime::test_runtime()
             .store()
             .state
@@ -117,16 +126,16 @@ mod tests {
             .unwrap()
             .clone();
         let mut agent = state.agent_apps.remove(0);
-        agent.auth_config_id = agy.id;
-        agent.model = "claude-sonnet".into();
+        agent.auth_config_id = gemini.id;
+        agent.model = "gemini-2.5-flash".into();
         let config = effective_model_config(&base, Some(&agent));
-        assert!(config.provider_kind == model::ModelProviderKind::AntigravityLogin);
-        assert_eq!(config.model, "claude-sonnet");
+        assert!(config.provider_kind == model::ModelProviderKind::GeminiApi);
+        assert_eq!(config.model, "gemini-2.5-flash");
         assert!(config.codex_home.is_none());
         agent.model = "gpt-5.5".into();
         assert_eq!(
             effective_model_config(&base, Some(&agent)).model,
-            "gemini-pro"
+            "gemini-2.5-pro"
         );
         agent.auth_config_id = base.auth_config_id.clone();
         agent.model = "gpt-5.5".into();

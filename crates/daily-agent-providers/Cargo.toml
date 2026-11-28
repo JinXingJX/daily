@@ -18,10 +18,9 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-time = { version = "0.3", features = ["parsing"], optional = true }
 ts-rs = { version = "12", optional = true, features = ["serde-json-impl", "no-serde-warnings"] }
 
 [features]
 default = []
-login = ["dep:time"]
+login = []
 ts = ["dep:ts-rs", "daily-agent-core/ts"]

@@ -1,6 +1,6 @@
-//! Native GPT Image 2.6 generation for plugins. The API key stays in the host: plugins send a
-//! prompt and paths inside their own file sandbox, and receive the paths of the saved images.
-//! Paid requests are never retried automatically.
+//! Native OpenAI image generation for plugins. The API key and image settings stay in Daily's
+//! unified settings: plugins send a prompt and paths inside their own file sandbox, and receive
+//! the paths of the saved images. Paid requests are never retried automatically.
 
 use super::image_io::load_image_data_url;
 use crate::agent::AgentStore;
@@ -11,6 +11,7 @@ use crate::model::types::DEFAULT_OPENAI_URL;
 use crate::model::{ModelConfig, ModelProviderKind};
 use crate::net::describe_error_chain;
 use crate::net::http::{build_image_http_client, read_limited_response_bytes};
+use crate::settings::ImageConfig;
 use crate::util::unique_stamp;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -19,18 +20,15 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-const MODELS: [&str; 2] = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"];
 const FORMATS: [&str; 5] = ["png", "jpeg", "webp", "svg", "gif"];
 const MAX_PROMPT_CHARS: usize = 32_000;
-const MAX_CREDENTIAL_FILE_BYTES: u64 = 64 * 1024;
 const MAX_CACHED_IMAGE_CLIENTS: usize = 4;
 const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
 const MAX_TIMEOUT_SECONDS: u64 = 1_800;
-const SETTINGS_DIR_NAME: &str = "gpt-image-2-6";
 
 static IMAGE_HTTP_CLIENTS: OnceLock<Mutex<HashMap<Option<String>, Client>>> = OnceLock::new();
 
@@ -92,16 +90,12 @@ struct ResolvedKey {
 
 /// Reports whether a key is available, without revealing it.
 pub(crate) fn plugin_image_status(state: &AgentStore) -> Result<Value, String> {
-    let config = current_model_config(state)?;
-    let resolved = resolve_api_key(
-        &config,
-        std::env::var("OPENAI_API_KEY").ok(),
-        settings_dir(),
-    )?;
+    let (model_config, image_config) = current_image_configs(state)?;
+    let resolved = resolve_api_key(&model_config, std::env::var("OPENAI_API_KEY").ok());
     Ok(json!({
         "configured": resolved.is_some(),
         "source": resolved.map(|key| key.source),
-        "models": MODELS,
+        "models": image_config.models,
     }))
 }
 
@@ -112,26 +106,17 @@ pub(crate) async fn plugin_image_generate(
 ) -> Result<Value, String> {
     let input: ImageGenerateInput = serde_json::from_value(payload)
         .map_err(|error| format!("Invalid image.generate payload: {error}"))?;
-    let config = current_model_config(state)?;
-    let directory = settings_dir();
-    let resolved = resolve_api_key(
-        &config,
-        std::env::var("OPENAI_API_KEY").ok(),
-        directory.clone(),
-    )?
-    .ok_or_else(|| {
-        "OPENAI_API_KEY is not configured. Add an OpenAI provider in Daily settings, set the environment variable, or create the GPT Image credentials file.".to_string()
-    })?;
-    let proxy = directory
-        .as_deref()
-        .map(selected_proxy)
-        .transpose()?
-        .flatten();
-    let http = cached_image_http_client(proxy.as_deref())?;
+    let (model_config, image_config) = current_image_configs(state)?;
+    let resolved = resolve_api_key(&model_config, std::env::var("OPENAI_API_KEY").ok())
+        .ok_or_else(|| {
+            "OPENAI_API_KEY is not configured. Add an OpenAI provider in Daily settings or set OPENAI_API_KEY.".to_string()
+        })?;
+    let http = cached_image_http_client(image_config.proxy.as_deref())?;
     generate_images(
         &http,
         DEFAULT_OPENAI_URL,
         &resolved.key,
+        &image_config,
         state.project_root.as_path(),
         plugin_id,
         input,
@@ -139,18 +124,22 @@ pub(crate) async fn plugin_image_generate(
     .await
 }
 
-fn current_model_config(state: &AgentStore) -> Result<ModelConfig, String> {
+fn current_image_configs(state: &AgentStore) -> Result<(ModelConfig, ImageConfig), String> {
     let app_state = state
         .state
         .lock()
         .map_err(|_| "Application state is unavailable.".to_string())?;
-    Ok(app_state.model_config.clone())
+    Ok((
+        app_state.model_config.clone(),
+        app_state.settings.effective.image.clone(),
+    ))
 }
 
 async fn generate_images(
     http: &Client,
     api_base: &str,
     key: &str,
+    image_config: &ImageConfig,
     project_root: &Path,
     plugin_id: &str,
     input: ImageGenerateInput,
@@ -163,7 +152,7 @@ async fn generate_images(
         .unwrap_or(DEFAULT_TIMEOUT_SECONDS)
         .clamp(1, MAX_TIMEOUT_SECONDS);
     let output_dir = input.output_dir.trim().to_string();
-    let prepared = prepare_request(&input, project_root, plugin_id)?;
+    let prepared = prepare_request(&input, image_config, project_root, plugin_id)?;
     // Check the destination before spending money on the request.
     resolve_plugin_file_path(project_root, plugin_id, &output_dir)?;
 
@@ -270,6 +259,7 @@ async fn generate_images(
 
 fn prepare_request(
     input: &ImageGenerateInput,
+    image_config: &ImageConfig,
     project_root: &Path,
     plugin_id: &str,
 ) -> Result<PreparedRequest, String> {
@@ -282,15 +272,18 @@ fn prepare_request(
             "Provide a nonempty prompt of at most {MAX_PROMPT_CHARS} characters."
         ));
     }
-    let model = match input.model.as_deref().unwrap_or("sunburst") {
-        "sunburst" => MODELS[0],
-        "flare" => MODELS[1],
-        other => MODELS
-            .iter()
-            .copied()
-            .find(|model| *model == other)
-            .ok_or_else(|| format!("model must be one of: {}", MODELS.join(", ")))?,
-    };
+    let requested_model = input
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&image_config.default_model);
+    let model = image_config
+        .models
+        .iter()
+        .find(|allowed| allowed.as_str() == requested_model)
+        .map(String::as_str)
+        .ok_or_else(|| format!("model must be one of: {}", image_config.models.join(", ")))?;
     let format = choice("format", input.format.as_deref().unwrap_or("png"), &FORMATS)?;
     let count = integer("n", input.n.unwrap_or(1), 1, 10)?;
     let mut body = Map::new();
@@ -529,13 +522,9 @@ fn safe_message(message: &str, key: &str) -> String {
     cleaned
 }
 
-/// Key order: an OpenAI provider configured in Daily, `OPENAI_API_KEY`, then the GPT Image
-/// credentials file. Relay providers are skipped so the key only ever reaches api.openai.com.
-fn resolve_api_key(
-    config: &ModelConfig,
-    env_key: Option<String>,
-    directory: Option<PathBuf>,
-) -> Result<Option<ResolvedKey>, String> {
+/// Key order: an official OpenAI provider configured in Daily settings, then `OPENAI_API_KEY`.
+/// Relay providers are skipped so the key only ever reaches `api.openai.com`.
+fn resolve_api_key(config: &ModelConfig, env_key: Option<String>) -> Option<ResolvedKey> {
     let official = config.auth_configs.iter().find_map(|auth| {
         let auth = auth.clone().normalized();
         let is_openai = auth.provider_kind == ModelProviderKind::OpenAiCompatible
@@ -544,109 +533,25 @@ fn resolve_api_key(
         (is_openai && !key.is_empty()).then_some(key)
     });
     if let Some(key) = official {
-        return Ok(Some(ResolvedKey {
+        return Some(ResolvedKey {
             key,
             source: "daily_provider",
-        }));
+        });
     }
-    if let Some(key) = env_key
+    env_key
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-    {
-        return Ok(Some(ResolvedKey {
+        .map(|key| ResolvedKey {
             key,
             source: "environment",
-        }));
-    }
-    let Some(directory) = directory else {
-        return Ok(None);
-    };
-    Ok(
-        read_credential_file(&directory.join("credentials.env"))?.map(|key| ResolvedKey {
-            key,
-            source: "credentials_file",
-        }),
-    )
-}
-
-fn read_credential_file(path: &Path) -> Result<Option<String>, String> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "Cannot inspect the GPT Image credential file: {error}"
-            ))
-        }
-    };
-    if !metadata.is_file() || metadata.len() > MAX_CREDENTIAL_FILE_BYTES {
-        return Err("The GPT Image credential file must be a small regular file.".into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(
-                "The GPT Image credential file permissions are too broad; use chmod 600.".into(),
-            );
-        }
-    }
-    let content = fs::read_to_string(path)
-        .map_err(|error| format!("Cannot read the GPT Image credential file: {error}"))?;
-    Ok(content.lines().find_map(|line| {
-        let line = line.trim();
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        let value = line.strip_prefix("OPENAI_API_KEY=")?.trim();
-        let value = value.trim_matches(|ch| ch == '"' || ch == '\'').trim();
-        (!value.is_empty()).then(|| value.to_string())
-    }))
-}
-
-fn settings_dir() -> Option<PathBuf> {
-    settings_dir_from(&|name: &str| std::env::var(name).ok().filter(|value| !value.is_empty()))
-}
-
-fn settings_dir_from(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(directory) = env("IMAGE26_CONFIG_DIR") {
-        return Some(PathBuf::from(directory));
-    }
-    if let Some(base) = env("XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(base).join(SETTINGS_DIR_NAME));
-    }
-    if cfg!(windows) {
-        return env("APPDATA").map(|base| PathBuf::from(base).join(SETTINGS_DIR_NAME));
-    }
-    env("HOME").map(|home| PathBuf::from(home).join(".config").join(SETTINGS_DIR_NAME))
-}
-
-/// The proxy opted into through the GPT Image settings file. Without one, requests follow Daily's
-/// normal network behavior, which honors the system proxy.
-fn selected_proxy(directory: &Path) -> Result<Option<String>, String> {
-    let path = directory.join("config.json");
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Cannot read the GPT Image settings file: {error}")),
-    };
-    let config: Value = serde_json::from_str(&content)
-        .map_err(|_| "The GPT Image settings file must be valid JSON.".to_string())?;
-    if config.get("proxyEnabled").and_then(Value::as_bool) != Some(true) {
-        return Ok(None);
-    }
-    let Some(proxy) = config.get("proxy").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let url = Url::parse(proxy).map_err(|_| "The image proxy must be a valid URL.".to_string())?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("Daily image requests support HTTP and HTTPS proxies only.".into());
-    }
-    Ok(Some(proxy.to_string()))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::ModelAuthConfig;
+    use std::path::PathBuf;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -679,7 +584,12 @@ mod tests {
     }
 
     fn prepare(input: &ImageGenerateInput) -> Result<PreparedRequest, String> {
-        prepare_request(input, Path::new("/tmp/daily-unused"), "test.plugin")
+        prepare_request(
+            input,
+            &ImageConfig::default(),
+            Path::new("/tmp/daily-unused"),
+            "test.plugin",
+        )
     }
 
     /// Answers one HTTP request, returning the raw request text it received.
@@ -724,24 +634,38 @@ mod tests {
     #[test]
     fn request_matches_the_documented_shape() {
         let mut request = input("a tiny fox");
-        request.model = Some("flare".into());
+        request.model = Some("gpt-image-1-mini".into());
         request.format = Some("webp".into());
         request.size = Some("1536x1024".into());
         request.quality = Some("high".into());
         request.compression = Some(88);
         let prepared = prepare(&request).unwrap();
         assert_eq!(prepared.endpoint, "/images/generations");
-        assert_eq!(prepared.body["model"], "gpt-image-2.6-flare");
+        assert_eq!(prepared.body["model"], "gpt-image-1-mini");
         assert_eq!(prepared.body["output_format"], "webp");
         assert_eq!(prepared.body["output_compression"], 88);
         assert_eq!(prepared.body["size"], "1536x1024");
         assert_eq!(prepared.count, 1);
+
+        let custom = ImageConfig {
+            default_model: "gpt-image-custom".into(),
+            models: vec!["gpt-image-custom".into()],
+            proxy: None,
+        };
+        let default_req = prepare_request(
+            &input("fox"),
+            &custom,
+            Path::new("/tmp/daily-unused"),
+            "test.plugin",
+        )
+        .unwrap();
+        assert_eq!(default_req.body["model"], "gpt-image-custom");
     }
 
     #[test]
     fn invalid_options_are_rejected_before_any_request() {
         for mutate in [
-            (|r: &mut ImageGenerateInput| r.model = Some("gpt-image-1".into()))
+            (|r: &mut ImageGenerateInput| r.model = Some("unlisted-model".into()))
                 as fn(&mut ImageGenerateInput),
             |r| r.prompt = "  ".into(),
             |r| r.prompt = "x".repeat(32_001),
@@ -780,7 +704,8 @@ mod tests {
         fs::write(dir.join("a.webp"), b"webp-bytes").unwrap();
         let mut request = input("change the scarf");
         request.references = vec!["images/a.webp".into()];
-        let prepared = prepare_request(&request, &root, "test.plugin").unwrap();
+        let prepared =
+            prepare_request(&request, &ImageConfig::default(), &root, "test.plugin").unwrap();
         assert_eq!(prepared.endpoint, "/images/edits");
         assert!(prepared.body["images"][0]["image_url"]
             .as_str()
@@ -788,10 +713,10 @@ mod tests {
             .starts_with("data:image/webp;base64,"));
 
         request.references = vec!["../../outside.png".into()];
-        assert!(prepare_request(&request, &root, "test.plugin").is_err());
+        assert!(prepare_request(&request, &ImageConfig::default(), &root, "test.plugin").is_err());
         fs::write(dir.join("b.gif"), b"gif").unwrap();
         request.references = vec!["images/b.gif".into()];
-        assert!(prepare_request(&request, &root, "test.plugin").is_err());
+        assert!(prepare_request(&request, &ImageConfig::default(), &root, "test.plugin").is_err());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -808,12 +733,13 @@ mod tests {
         let mut request = input("x");
         request.references = vec!["a.png".into()];
         request.mask = Some("opaque.png".into());
-        let error = prepare_request(&request, &root, "test.plugin").unwrap_err();
+        let error =
+            prepare_request(&request, &ImageConfig::default(), &root, "test.plugin").unwrap_err();
         assert!(error.contains("alpha"), "{error}");
         png[25] = 6;
         fs::write(dir.join("alpha.png"), &png).unwrap();
         request.mask = Some("alpha.png".into());
-        assert!(prepare_request(&request, &root, "test.plugin").is_ok());
+        assert!(prepare_request(&request, &ImageConfig::default(), &root, "test.plugin").is_ok());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -832,6 +758,7 @@ mod tests {
             &Client::new(),
             &base,
             "sk-secret",
+            &ImageConfig::default(),
             &root,
             "test.plugin",
             request,
@@ -868,6 +795,7 @@ mod tests {
             &Client::new(),
             &base,
             "sk-secret",
+            &ImageConfig::default(),
             &root,
             "test.plugin",
             input("fox"),
@@ -896,6 +824,7 @@ mod tests {
                 &Client::new(),
                 &base,
                 "k",
+                &ImageConfig::default(),
                 &root,
                 "test.plugin",
                 input("fox")
@@ -910,111 +839,21 @@ mod tests {
 
     #[test]
     fn keys_resolve_in_order_and_never_from_relay_providers() {
-        let root = temp_root("key");
         let mut config = ModelConfig::seeded();
         config.auth_configs = vec![provider("https://relay.example/v1", "sk-relay")];
 
-        assert_eq!(
-            resolve_api_key(&config, None, Some(root.clone())).unwrap(),
-            None
-        );
-        fs::write(
-            root.join("credentials.env"),
-            "export OPENAI_API_KEY='sk-file'\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(
-                root.join("credentials.env"),
-                fs::Permissions::from_mode(0o644),
-            )
-            .unwrap();
-            assert!(resolve_api_key(&config, None, Some(root.clone())).is_err());
-            fs::set_permissions(
-                root.join("credentials.env"),
-                fs::Permissions::from_mode(0o600),
-            )
-            .unwrap();
-        }
-        let file = resolve_api_key(&config, None, Some(root.clone()))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (file.key.as_str(), file.source),
-            ("sk-file", "credentials_file")
-        );
-        let env = resolve_api_key(&config, Some(" sk-env ".into()), Some(root.clone()))
-            .unwrap()
-            .unwrap();
+        assert_eq!(resolve_api_key(&config, None), None);
+        let env = resolve_api_key(&config, Some(" sk-env ".into())).unwrap();
         assert_eq!((env.key.as_str(), env.source), ("sk-env", "environment"));
 
         config
             .auth_configs
             .push(provider("https://api.openai.com/v1/", "sk-daily"));
-        let daily = resolve_api_key(&config, Some("sk-env".into()), Some(root.clone()))
-            .unwrap()
-            .unwrap();
+        let daily = resolve_api_key(&config, Some("sk-env".into())).unwrap();
         assert_eq!(
             (daily.key.as_str(), daily.source),
             ("sk-daily", "daily_provider")
         );
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn proxy_is_off_unless_the_settings_file_opts_in() {
-        let root = temp_root("proxy");
-        assert_eq!(selected_proxy(&root).unwrap(), None);
-        fs::write(
-            root.join("config.json"),
-            r#"{"proxyEnabled":false,"proxy":"http://127.0.0.1:7890"}"#,
-        )
-        .unwrap();
-        assert_eq!(selected_proxy(&root).unwrap(), None);
-        fs::write(
-            root.join("config.json"),
-            r#"{"proxyEnabled":true,"proxy":"http://127.0.0.1:7890"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            selected_proxy(&root).unwrap().as_deref(),
-            Some("http://127.0.0.1:7890")
-        );
-        fs::write(
-            root.join("config.json"),
-            r#"{"proxyEnabled":true,"proxy":"socks5h://127.0.0.1:7891"}"#,
-        )
-        .unwrap();
-        assert!(selected_proxy(&root).is_err());
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn settings_directory_follows_the_documented_order() {
-        let lookup = |values: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                values
-                    .iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| value.to_string())
-            }
-        };
-        assert_eq!(
-            settings_dir_from(&lookup(&[("IMAGE26_CONFIG_DIR", "/x"), ("HOME", "/h")])),
-            Some(PathBuf::from("/x"))
-        );
-        assert_eq!(
-            settings_dir_from(&lookup(&[("XDG_CONFIG_HOME", "/c"), ("HOME", "/h")])),
-            Some(PathBuf::from("/c/gpt-image-2-6"))
-        );
-        if !cfg!(windows) {
-            assert_eq!(
-                settings_dir_from(&lookup(&[("HOME", "/h")])),
-                Some(PathBuf::from("/h/.config/gpt-image-2-6"))
-            );
-        }
     }
 
     #[test]

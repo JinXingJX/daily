@@ -40,32 +40,41 @@ fn seeded_test_state() -> AppState {
 }
 
 #[test]
-fn antigravity_agent_binding_survives_create_update_and_restart() {
+fn custom_provider_agent_binding_survives_create_update_and_restart() {
     use crate::model::{ModelAuthConfig, ModelProviderKind};
     let mut state = seeded_test_state();
-    let mut auth = ModelAuthConfig::antigravity_default();
-    auth.models = vec!["gemini-pro".into(), "claude-sonnet".into()];
-    auth.default_model = "gemini-pro".into();
+    let auth = ModelAuthConfig {
+        id: "gemini-default".into(),
+        name: "Gemini".into(),
+        provider_kind: ModelProviderKind::GeminiApi,
+        base_url: crate::model::types::DEFAULT_GEMINI_URL.into(),
+        codex_home: None,
+        models: vec!["gemini-2.5-pro".into(), "gemini-2.5-flash".into()],
+        default_model: "gemini-2.5-pro".into(),
+        follow_codex: false,
+        api_key: String::new(),
+        api_key_env: None,
+    };
     state.model_config.auth_configs.push(auth.clone());
     state.next_agent_app_id = 4;
     let input = serde_json::from_value(serde_json::json!({
-        "name":"Antigravity Agent", "systemPrompt":"Test", "authConfigId":auth.id,
-        "model":"gemini-pro", "temperature":0.2,
+        "name":"Gemini Agent", "systemPrompt":"Test", "authConfigId":auth.id,
+        "model":"gemini-2.5-pro", "temperature":0.2,
     }))
     .unwrap();
     let agent = state.create_agent_app(input).unwrap();
-    assert!(agent.provider_kind == ModelProviderKind::AntigravityLogin);
+    assert!(agent.provider_kind == ModelProviderKind::GeminiApi);
     state
         .update_agent_app(
             serde_json::from_value(serde_json::json!({
                 "id":agent.id,"name":agent.name,"systemPrompt":"Test", "authConfigId":auth.id,
-                "model":"claude-sonnet","temperature":0.2,
+                "model":"gemini-2.5-flash","temperature":0.2,
             }))
             .unwrap(),
         )
         .unwrap();
     let root = std::env::temp_dir().join(format!(
-        "daily-antigravity-restart-{}",
+        "daily-provider-restart-{}",
         crate::util::unique_stamp()
     ));
     std::fs::create_dir_all(&root).unwrap();
@@ -82,9 +91,9 @@ fn antigravity_agent_binding_survives_create_update_and_restart() {
         .iter()
         .find(|a| a.id == agent.id)
         .unwrap();
-    assert!(restored_agent.provider_kind == ModelProviderKind::AntigravityLogin);
+    assert!(restored_agent.provider_kind == ModelProviderKind::GeminiApi);
     assert_eq!(restored_agent.auth_config_id, auth.id);
-    assert_eq!(restored_agent.model, "claude-sonnet");
+    assert_eq!(restored_agent.model, "gemini-2.5-flash");
     assert!(restored.agent_apps[0].provider_kind == ModelProviderKind::CodexLogin);
     std::fs::remove_dir_all(root).unwrap();
 }
