@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
+
 pub mod anthropic;
 #[cfg(feature = "login")]
 pub mod antigravity;

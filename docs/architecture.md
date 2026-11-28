@@ -18,16 +18,16 @@ GPUI windows ──▶ workspace registry
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/daily-desktop-gpui/` | Native windows, project terminals, settings, workspace views and sidecar client |
-| `crates/daily-app-protocol/` | Shared request and response frames, protocol version and frame reader |
+| `crates/daily-desktop-gpui/` | Native windows (`app/{mod,session,terminal,plugins,chrome}.rs`), spatial canvas, project terminals, settings, built-in workbenches, `plugin_registry.rs`, `theme.rs`/`ui.rs` and sidecar client |
+| `crates/daily-app-protocol/` | Shared JSONL frames, protocol version, frame reader, canonical event/error constants (`events.rs`), and shared `boards`, `project`, and `terminal` wire DTOs |
 | `packages/native-plugin-sdk/` | WIT contract for native extension components |
 | `packages/plugin-sdk/` | Compatibility SDK for external TypeScript plugin projects and the generated RPC method list |
-| `crates/daily-app-server/` | Stdio protocol server |
-| `crates/daily-desktop-runtime/src/tasks.rs` | SQLite task queue, leases, checkpoints, ordered events and operation results |
+| `crates/daily-app-server/` | Bounded-concurrency stdio protocol server |
+| `crates/daily-desktop-runtime/src/tasks.rs` | SQLite task queue, leases, checkpoints, ordered events and operation results (bootstrapped via canonical `db.rs`) |
 | `crates/daily-agent-core/` | Standalone SDK: model interface, loop, async tools, transcripts, compaction, events, budgets, sub-agents and pause/resume state; no HTTP or desktop dependency |
 | `crates/daily-core/` | Compatibility re-export of `daily-desktop-runtime`; no second execution engine |
 | `crates/daily-agent-providers/` | Native model adapters and HTTP transports; `ProviderModel` binds them to the core contract; login adapters require the optional `login` feature |
-| `crates/daily-desktop-runtime/` | Desktop `runtime/`, `state/`, `agent/` compatibility/turns/hooks/workspace tools, `plugins/`, desktop `model/` config/views, `settings/`, HTTP/SSRF and sandbox/persistence helpers |
+| `crates/daily-desktop-runtime/` | Desktop `runtime/`, `state/`, `agent/` (turns/planning/composition/hooks/workspace tools), `plugins/` (manifests, Wasm `native.rs`, host RPC), `workers/`, `mcp/`, `harness/`, `boards.rs`, `settings/`, `db.rs`, `net/` (HTTP + SSRF), and `fs_utils/` |
 
 ## Process model
 
@@ -55,7 +55,7 @@ files and branches available for explicit cleanup.
 
 ## Generated contracts
 
-Rust is the source of truth for the wire format. `desktop_commands!` declares the dispatcher and the public Rust command list. `npm run gen:protocol` regenerates the TypeScript SDK's RPC method list from `PLUGIN_RPC_METHODS`. Run `npm run check:protocol` to verify it. Optional TypeScript wire bindings go into `target/protocol/` when explicitly exporting them with the Rust `ts` feature.
+Rust is the source of truth for the wire format. `crates/daily-app-protocol/` holds shared frames, event/error constants, and `boards`/`project`/`terminal` wire types consumed directly by both the backend and GPUI. `desktop_commands!` declares the dispatcher and the public Rust command list. `npm run gen:protocol` regenerates the TypeScript SDK's RPC method list from `PLUGIN_RPC_METHODS`. Run `npm run check:protocol` to verify it, and `npm run check:arch` to verify crate boundaries, layer acyclicity, GPUI theme hygiene, and command/WIT/SDK parity. Optional TypeScript wire bindings go into `target/protocol/` when explicitly exporting them with the Rust `ts` feature.
 
 ## Agent runtime
 

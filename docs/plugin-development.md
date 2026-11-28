@@ -95,8 +95,9 @@ Rejected calls throw an `Error` with a `code` matching the host's error codes (`
 | Area | Methods |
 | --- | --- |
 | `host` | `getContext()`, `setDirty(dirty)` — mark unsaved work so window close and quit ask for confirmation |
+| `board` | `list()`, `read(id?)`, `propose({ boardId?, nodes?, edges?, avoidX?, avoidY?, authorAgent? })` — read spatial boards and propose provisional nodes/edges respecting `HumanLocked` sovereignty |
 | `storage` | `get`, `set`, `remove`, `list`, `compareAndSet(key, expected, value)`, `compareAndRemove(key, expected)` — small JSON values per plugin; compare-and-swap is atomic across views |
-| `files` | `readText`, `writeText`, `readBase64`, `writeBase64`, `remove`, `list`, `ensureDir` — a private folder at `.daily/plugin-files/<plugin>/` |
+| `files` | `readText`, `readOptionalText`, `writeText`, `readBase64`, `writeBase64`, `remove`, `list(path?)`, `ensureDir` — a private folder at `.daily/plugin-files/<plugin>/` |
 | `workspace` | `readText`, `writeText`, `list`, `ensureDir`, `removeFile`, `copyFromPluginFiles(from, to)` — workspace files, relative paths only, `.daily` is not accessible |
 | `media` | `pick`, `list`, `get`, `url`, `relink`, `relinkDirectory`, `registerPluginFile`, `prepareImage`, `readText`, `copyToWorkspace`, `remove` — host-owned local file references; imports do not copy original media |
 | `image` | `status()`; `generate({ prompt, model, size, quality, n, references, outputDir, ... })` — GPT Image 2.6 on the user's OpenAI key. The key never reaches the plugin; images are saved under `outputDir` and their paths returned. Billed per call and never retried by the host |

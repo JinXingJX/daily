@@ -115,7 +115,7 @@ export function runTaskHandlers(handlers: Record<string, TaskHandler>, onError?:
           update(patch) {
             queue = queue.then(async () => {
               controller.signal.throwIfAborted();
-              await host.request("tasks.update", { ...auth, ...patch });
+              await host.tasks.update({ ...auth, ...patch });
               if ("checkpoint" in patch) context.checkpoint = patch.checkpoint;
             });
             return queue.then(() => undefined);
@@ -123,8 +123,8 @@ export function runTaskHandlers(handlers: Record<string, TaskHandler>, onError?:
           async call<T>(operationKey: string, method: string, payload: unknown): Promise<T> {
             for (;;) {
               controller.signal.throwIfAborted();
-              const operation = await host.request("tasks.call", { ...auth, operationKey, method, payload }) as { status: string; result: T; error?: string };
-              if (operation.status === "completed") return operation.result;
+              const operation = await host.tasks.call({ ...auth, operationKey, method, payload });
+              if (operation.status === "completed") return operation.result as T;
               if (operation.status !== "running") throw new Error(operation.error ?? "Task operation was interrupted.");
               await pause(350);
             }
@@ -134,16 +134,16 @@ export function runTaskHandlers(handlers: Record<string, TaskHandler>, onError?:
         const heartbeat = setInterval(() => {
           if (heartbeating) return;
           heartbeating = true;
-          void host.request("tasks.heartbeat", auth).then((snapshot) => {
-            if ((snapshot as TaskSnapshot).status === "cancelling") { cancelled = true; controller.abort(Object.assign(new Error("Task was cancelled."), { name: "TaskCancelledError" })); }
+          void host.tasks.heartbeat(auth).then((snapshot) => {
+            if (snapshot.status === "cancelling") { cancelled = true; controller.abort(Object.assign(new Error("Task was cancelled."), { name: "TaskCancelledError" })); }
           }, (error) => { controller.abort(error); }).finally(() => { heartbeating = false; });
         }, 5_000);
         try {
           const outcome = await handlers[claim.task.kind](context);
           await queue;
-          if (!stopped) await host.request("tasks.finish", { ...auth, ...outcome });
+          if (!stopped) await host.tasks.finish({ ...auth, ...outcome });
         } catch (error) {
-          if (!stopped) await host.request("tasks.finish", { ...auth, status: cancelled ? "cancelled" : "failed", error: error instanceof Error ? error.message : String(error) }).catch(onError);
+          if (!stopped) await host.tasks.finish({ ...auth, status: cancelled ? "cancelled" : "failed", error: error instanceof Error ? error.message : String(error) }).catch(onError);
         } finally { clearInterval(heartbeat); active = null; }
       } catch (error) { if (!stopped) { onError?.(error); await pause(1_000); } }
     }

@@ -104,6 +104,7 @@ Each workspace window owns a sidecar process. See [architecture](docs/architectu
 | `npm run build` | Build the debug GPUI client and sidecar |
 | `npm ci && npm test` | Install SDK verification dependencies, then run Rust tests and plugin protocol checks |
 | `npm run gen:protocol` | Generate the plugin SDK's RPC method list from Rust |
+| `npm run check:arch` | Verify crate boundaries, layer acyclicity, GPUI hygiene, and protocol/WIT/SDK parity |
 | `npm run package:agent-sdk` | Validate and package the standalone Rust SDK source |
 | `npm run package:win` | Build the Windows x64 NSIS installer in `release/gpui/` |
 | `npm run package:mac` | Build the macOS arm64 ZIP and DMG in `release/gpui/` |

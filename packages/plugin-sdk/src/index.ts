@@ -1,4 +1,5 @@
 import type { PluginObjectRef } from "./capabilities";
+import type { PluginRpcMethod } from "./methods.generated";
 // A Daily plugin is an ES module whose default export comes from `definePlugin`. Daily imports
 // it into the app window, calls `activate(host)` once, and mounts each view into its own shadow
 // root when the user opens it (see src/features/plugins/ in the app).
@@ -11,8 +12,117 @@ export type HostListEntry = {
   modifiedAt?: number;
 };
 
+export type HostContextAgent = {
+  id: number;
+  name: string;
+  providerKind: string;
+  authConfigId: string;
+  model: string;
+};
+
 export type HostContext = {
   plugin: { identifier: string; name: string; version: string; settings: unknown };
+  agents?: HostContextAgent[];
+  runtime?: { status: string; isRunning: boolean };
+};
+
+export type BoardNodeKind =
+  | "agent_core"
+  | "plugin_surface"
+  | "file_sheet"
+  | "note_card"
+  | "zone_frame"
+  | "terminal_card";
+
+export type NodeSovereignty =
+  | "human_owned"
+  | "human_locked"
+  | "agent_provisional"
+  | "co_owned";
+
+export type BoardEdgeKind = "data_pipe" | "agent_trace" | "evidence_link";
+
+export type BoardViewport = { x: number; y: number; zoom: number };
+
+export type BoardNode = {
+  id: string;
+  kind: BoardNodeKind;
+  title: string;
+  subtitle?: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  sovereignty: NodeSovereignty;
+  filePath?: string | null;
+  pluginId?: string | null;
+  pluginObjectId?: string | null;
+  worktreeBranch?: string | null;
+  body?: string | null;
+  authorAgent?: string | null;
+};
+
+export type BoardEdge = {
+  id: string;
+  fromNode: string;
+  toNode: string;
+  kind: BoardEdgeKind;
+  label?: string | null;
+  provisional?: boolean;
+};
+
+export type BoardDocument = {
+  version: number;
+  id: string;
+  title: string;
+  revision: number;
+  updatedAt: number;
+  viewport: BoardViewport;
+  nodes: BoardNode[];
+  edges: BoardEdge[];
+};
+
+export type BoardSummary = {
+  id: string;
+  title: string;
+  revision: number;
+  updatedAt: number;
+  nodeCount: number;
+};
+
+export type BoardListResponse = { boards: BoardSummary[] };
+
+export type BoardProposedNode = {
+  id?: string;
+  kind: BoardNodeKind;
+  title: string;
+  subtitle?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  filePath?: string;
+  pluginId?: string;
+  pluginObjectId?: string;
+  worktreeBranch?: string;
+  body?: string;
+};
+
+export type BoardProposedEdge = {
+  id?: string;
+  fromNode: string;
+  toNode: string;
+  kind?: BoardEdgeKind;
+  label?: string;
+};
+
+export type BoardProposeRequest = {
+  boardId?: string;
+  authorAgent?: string;
+  avoidX?: number;
+  avoidY?: number;
+  nodes?: BoardProposedNode[];
+  edges?: BoardProposedEdge[];
 };
 
 export type NetworkFetchResponse = {
@@ -365,7 +475,7 @@ export type DailyPluginApi = {
   };
   tasks: import("./tasks").TaskApi;
   pluginId: string;
-  request: (method: string, payload?: unknown) => Promise<unknown>;
+  request: (method: PluginRpcMethod, payload?: unknown) => Promise<unknown>;
   /** Listens for host events (e.g. `agent.progress`); returns an unsubscribe function. */
   on: {
     (event: "agent.progress", listener: (payload: AgentProgressEvent) => void): () => void;
@@ -375,6 +485,11 @@ export type DailyPluginApi = {
     getContext: () => Promise<HostContext>;
     /** Marks the plugin as holding unsaved changes; Daily asks before closing the workspace. */
     setDirty: (dirty: boolean) => Promise<unknown>;
+  };
+  board: {
+    list: () => Promise<BoardListResponse>;
+    read: (id?: string) => Promise<BoardDocument>;
+    propose: (payload: BoardProposeRequest) => Promise<BoardDocument>;
   };
   storage: {
     get: (key: string) => Promise<unknown>;
@@ -386,18 +501,19 @@ export type DailyPluginApi = {
   };
   files: {
     readText: (path: string) => Promise<string>;
+    readOptionalText: (path: string) => Promise<string | null>;
     writeText: (path: string, content: string) => Promise<unknown>;
     /** Binary read as base64, up to 20 MiB. */
     readBase64: (path: string) => Promise<string>;
     /** Binary write from base64, limited by the 16 MiB request cap. */
     writeBase64: (path: string, base64: string) => Promise<unknown>;
     remove: (path: string) => Promise<unknown>;
-    list: (path: string) => Promise<{ entries: HostListEntry[] }>;
+    list: (path?: string) => Promise<{ entries: HostListEntry[] }>;
     ensureDir: (path: string) => Promise<unknown>;
   };
   workspace: {
     readText: (path: string) => Promise<string>;
-    list: (path: string) => Promise<{ entries: HostListEntry[] }>;
+    list: (path?: string) => Promise<{ entries: HostListEntry[] }>;
     writeText: (path: string, content: string) => Promise<unknown>;
     ensureDir: (path: string) => Promise<unknown>;
     removeFile: (path: string) => Promise<unknown>;

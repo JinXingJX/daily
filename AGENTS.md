@@ -4,8 +4,8 @@
 
 Daily is a native GPUI desktop app with a Rust sidecar.
 
-- `crates/daily-desktop-gpui/` owns native windows, views, project terminals, preferences, and the JSONL client. It has a separate Cargo workspace and lockfile.
-- `crates/daily-app-protocol/` defines bounded shared JSONL frames. `crates/daily-app-server/` implements the stdio sidecar.
+- `crates/daily-desktop-gpui/` owns native windows (`app/{mod,session,terminal,plugins,chrome}.rs`), views, `plugin_registry.rs`, project terminals, preferences, and the JSONL client. It has a separate Cargo workspace and lockfile.
+- `crates/daily-app-protocol/` defines bounded shared JSONL frames, event/error constants (`events.rs`), and shared `boards`/`project`/`terminal` wire DTOs. `crates/daily-app-server/` implements the bounded-concurrency stdio sidecar.
 - `packages/native-plugin-sdk/` documents the WIT interface for installable WebAssembly extensions.
 - `packages/plugin-sdk/` is the compatibility TypeScript SDK used by external plugin repositories. Regenerate `packages/plugin-sdk/src/methods.generated.ts` from Rust with `npm run gen:protocol`.
 - `crates/daily-agent-core/` is the standalone multi-agent SDK: model contract, model/tool loop, tools, transcript, compaction, supervision, workflows, recursive delegation, shared budgets and versioned checkpoints. It must not depend on HTTP, providers, desktop state, plugins or a database.
@@ -23,6 +23,7 @@ Daily is a native GPUI desktop app with a Rust sidecar.
 - `npm run test:rust` runs the backend workspace tests with native extensions enabled.
 - `npm run test:gpui` runs the native client tests, including the macOS glyph regression.
 - `npm run check:protocol` checks the generated plugin SDK method list.
+- `npm run check:arch` verifies crate dependency boundaries, foundation-layer acyclicity, GPUI theme hygiene, and command/WIT/SDK parity.
 - `npm run check:agent-sdk` validates SDK isolation with a separate Cargo consumer.
 - `npm run package:agent-sdk` validates and packages the two standalone SDK crates as a source archive.
 - `npm run package:win` builds the Windows x64 sidecar, GPUI executable and unsigned NSIS installer.

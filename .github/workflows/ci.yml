@@ -80,6 +80,8 @@ jobs:
         run: npm run typecheck
       - name: Plugin SDK stylesheet check
         run: npm run check:plugin-design
+      - name: Architecture invariant check
+        run: npm run check:arch
 
   gpui:
     name: Native desktop (${{ matrix.os }})

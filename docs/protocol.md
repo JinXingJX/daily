@@ -33,7 +33,16 @@ Pushed at any time.
 
 | `event` | Payload |
 | --- | --- |
-| `app://state` | `{ "kind": "snapshot", "snapshot": AppSnapshot }` or `{ "kind": "turn_delta", "delta": TurnDelta }` |
+| `workspace://state` | Scoped workspace snapshot (`Snapshot`) pushed to workspace observers |
+| `session://state` | Scoped session delta/invalidation (`SessionUpdate`) pushed to session observers |
+| `boards://changed` | `{ "boardId", "revision" }` or `{ "boardId", "deleted": true }` on spatial board updates |
+| `terminal://output` | `{ "id", "dataBase64", "startOffset" }` streamed to terminal observers |
+| `terminal://changed` | `{ "id" }` when terminal sessions open, exit, or close |
+| `terminal://exit` | `{ "id", "exitCode" }` when a terminal PTY exits |
+| `capabilities://changed` | Capability run/approval update notification |
+| `harness://interaction` | Harness permission/interaction update notification |
+| `harness://run` | Harness run progress notification |
+| `app://state` | Legacy unscoped `{ "kind": "snapshot", "snapshot": AppSnapshot }` or `{ "kind": "turn_delta", "delta": TurnDelta }` |
 | `plugin://agent-progress` | Event view patches for a plugin task, tagged with the plugin, view, and `streamId` |
 
 ### `fatal`
@@ -58,12 +67,13 @@ See `desktop_commands!` in `crates/daily-desktop-runtime/src/runtime/mod.rs` for
 
 | Group | Commands |
 | --- | --- |
-| State and settings | `get_app_snapshot`, `reload_settings`, `save_settings_file_content`, `save_auth_settings_content`, `delete_auth_settings_content` |
-| Codex login | `get_codex_auth_status`, `start_codex_login`, `save_codex_auth_settings_content` |
-| Antigravity login | `get_antigravity_auth_status`, `start_antigravity_login`, `get_antigravity_model_catalog`, `refresh_antigravity_models` |
-| Workspace tree | `create_workspace_node`, `rename_workspace_node`, `move_workspace_node`, `delete_workspace_node`, `open_session` |
+| State and settings | `get_app_snapshot`, `get_workspace_snapshot`, `get_session_snapshot`, `observe_state`, `unobserve_state`, `reload_settings`, `save_settings_file_content`, `save_auth_settings_content`, `delete_auth_settings_content` |
+| Codex & harnesses | `get_codex_auth_status`, `start_codex_login`, `save_codex_auth_settings_content`, `save_harness_config`, `delete_harness_config`, `check_harnesses_availability`, `set_default_harness`, `set_session_runtime`, `probe_harness`, `harness_respond_interaction`, `list_projected_skills` |
+| Workspace & projects | `create_workspace_node`, `add_project`, `remove_project`, `create_worktree_session`, `rename_workspace_node`, `move_workspace_node`, `delete_workspace_node`, `open_session`, `project_list_files`, `project_read_file`, `project_git_changes` |
+| Spatial boards | `board_list`, `board_get`, `board_save`, `board_propose`, `board_delete` |
+| Terminals | `terminal_list`, `terminal_create`, `terminal_write`, `terminal_resize`, `terminal_close`, `terminal_history`, `terminal_observe`, `terminal_unobserve`, `terminal_saved_sessions`, `terminal_claude_quota` |
 | Agents | `create_agent_app`, `update_agent_app`, `delete_agent_app`, `bind_session_agent`, `list_context_roots` |
-| Plugins | `list_plugins`, `install_plugin`, `install_local_dev_plugin`, `uninstall_plugin`, `enable_plugin`, `disable_plugin`, `save_plugin_settings`, `reload_plugins`, `native_plugin_install`, `plugin_host_rpc` |
+| Plugins & tasks | `list_plugins`, `install_plugin`, `install_local_dev_plugin`, `uninstall_plugin`, `enable_plugin`, `disable_plugin`, `save_plugin_settings`, `reload_plugins`, `native_plugin_install`, `native_plugin_dispatch`, `plugin_host_rpc`, `list_workspace_tasks`, `workspace_task`, `get_task_runtime_status` |
 | Turns | `run_session_turn`, `resume_run`, `retry_session_turn`, `continue_session_turn`, `stop_session_turn` |
 
 A stdio client opts into scoped delivery with `observe_state`. The request

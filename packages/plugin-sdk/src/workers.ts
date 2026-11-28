@@ -32,7 +32,7 @@ export function startWorkersForPlugin(
 ) {
   const host = dailyHost();
   let stopped = false;
-  let timer: ReturnType<typeof setTimeout>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const publish = async () => {
     try {
       const catalog = await roles();
@@ -47,7 +47,7 @@ export function startWorkersForPlugin(
   const stop = host.workers.handle(handle);
   return () => {
     stopped = true;
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
     stop();
   };
 }

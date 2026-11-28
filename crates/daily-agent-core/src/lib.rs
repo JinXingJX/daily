@@ -5,6 +5,11 @@
 //! tools it calls, and sends each round back in the provider's native tool-call format until
 //! the model answers, the step budget runs out, or a tool needs outside work and the run
 //! pauses. It knows nothing about chat sessions, plugins or UI.
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
+
 pub mod checkpoint;
 pub mod compaction;
 pub mod definition;
