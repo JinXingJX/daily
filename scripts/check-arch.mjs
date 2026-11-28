@@ -34,7 +34,7 @@ function walkRust(relDir) {
 }
 
 function stripTestModule(source) {
-  const idx = source.search(/^#\[cfg\(test\)\]/m);
+  const idx = source.search(/^#\[cfg\(test\)\]\s+mod\s+\w+/m);
   return idx >= 0 ? source.slice(0, idx) : source;
 }
 
@@ -204,7 +204,7 @@ function checkCommandParity() {
   }
 
   const callPatterns = [
-    /\.call(?:::<[^>]+>)?\(\s*"([a-z0-9_]+)"/g,
+    /\.call(?:_typed)?(?:::<[^()\n]+>)?\(\s*"([a-z0-9_]+)"/g,
     /\.change\(\s*"([a-z0-9_]+)"/g,
   ];
   for (const rel of walkRust("crates/daily-desktop-gpui/src")) {
@@ -247,16 +247,31 @@ function checkWitParity() {
   }
 }
 
-// 6. Plugin SDK RPC coverage
+// 6. Plugin SDK RPC coverage (bidirectional)
 function checkPluginSdkCoverage() {
   const generated = readText("packages/plugin-sdk/src/methods.generated.ts");
   const hostTs = readText("packages/plugin-sdk/src/host.ts");
+  const generatedMethods = new Set();
   for (const m of generated.matchAll(/"([a-zA-Z0-9_.]+)",/g)) {
-    const method = m[1];
-    if (!hostTs.includes(`"${method}"`)) {
+    generatedMethods.add(m[1]);
+  }
+  const hostMethods = new Set();
+  for (const m of hostTs.matchAll(/rpc<[^()]+>\(\s*"([a-zA-Z0-9_.]+)"/g)) {
+    hostMethods.add(m[1]);
+  }
+  for (const method of generatedMethods) {
+    if (!hostMethods.has(method)) {
       fail(
         "sdk-rpc-coverage",
-        `PLUGIN_RPC_METHODS entry "${method}" is not exposed in packages/plugin-sdk/src/host.ts`,
+        `PLUGIN_RPC_METHODS entry "${method}" is not exposed via rpc(...) in packages/plugin-sdk/src/host.ts`,
+      );
+    }
+  }
+  for (const method of hostMethods) {
+    if (!generatedMethods.has(method)) {
+      fail(
+        "sdk-rpc-coverage",
+        `packages/plugin-sdk/src/host.ts invokes unknown RPC method "${method}" not in PLUGIN_RPC_METHODS`,
       );
     }
   }

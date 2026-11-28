@@ -4,13 +4,9 @@
 
 use crate::canvas::board_model::{BoardNode, NodeSovereignty, ZoomLod};
 use crate::plugin_registry::{plugin_cat, plugin_display_name};
-use crate::theme::{self, Cat};
+use crate::theme;
 use crate::ui;
 use gpui::{div, prelude::*, px, rgb, Div, FontWeight, SharedString};
-
-pub fn plugin_cat_for(id: Option<&str>) -> Cat {
-    id.map(plugin_cat).unwrap_or(Cat::Charcoal)
-}
 
 pub fn render_plugin_bench_body(node: &BoardNode, lod: ZoomLod) -> Div {
     let t = ui::t();

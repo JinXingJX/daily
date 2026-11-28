@@ -68,7 +68,7 @@ pub(crate) fn stop_reason(finish_reason: Option<&str>, has_tool_calls: bool) -> 
     }
 }
 
-/// Percent-encodes a single URL path segment (RFC 3986 unreserved + `:`, `_`, `-`, `.`, `~`).
+/// Percent-encodes a single URL path segment (RFC 3986 unreserved characters only).
 pub(crate) fn encode_path_segment(segment: &str) -> String {
     use std::fmt::Write as _;
     let mut encoded = String::with_capacity(segment.len());

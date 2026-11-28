@@ -8,7 +8,8 @@ use crate::canvas::board_model::{
     ZoomLod, MAX_ZOOM, MIN_ZOOM,
 };
 use crate::canvas::presence::compute_edge_tethers;
-use crate::surfaces::plugin_surface::{plugin_cat_for, render_plugin_bench_body, sovereignty_pill};
+use crate::plugin_registry::plugin_cat;
+use crate::surfaces::plugin_surface::{render_plugin_bench_body, sovereignty_pill};
 use crate::theme::{self, alpha};
 use crate::ui;
 use gpui::{
@@ -106,6 +107,7 @@ impl CanvasStage {
                 zoom: self.board.viewport.zoom.clamp(MIN_ZOOM, MAX_ZOOM),
             };
             self.selected.clear();
+            self.drag = None;
         }
         cx.notify();
     }
@@ -430,7 +432,9 @@ impl CanvasStage {
             .border_color(rgb(t.line_shell))
             .when(node.kind == BoardNodeKind::PluginSurface, |h| {
                 h.child(ui::cat_square(
-                    plugin_cat_for(node.plugin_id.as_deref()),
+                    node.plugin_id
+                        .as_deref()
+                        .map_or(theme::Cat::Charcoal, plugin_cat),
                     8.,
                 ))
             })

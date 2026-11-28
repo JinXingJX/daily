@@ -585,10 +585,13 @@ async fn open_acp_session(
         let transport = mcp_servers.first().map_or("disabled", |server| {
             server["type"].as_str().unwrap_or("stdio")
         });
-        let _ = app.emit("harness://run", json!({
-            "sessionId":plan.session_id, "turnId":plan.turn_id, "harnessId":plan.harness.id,
-            "role":if plan.router { "router" } else { "worker" }, "protocol":version, "mcpTransport":transport,
-        }));
+        let _ = app.emit(
+            daily_app_protocol::events::EVENT_HARNESS_RUN,
+            json!({
+                "sessionId":plan.session_id, "turnId":plan.turn_id, "harnessId":plan.harness.id,
+                "role":if plan.router { "router" } else { "worker" }, "protocol":version, "mcpTransport":transport,
+            }),
+        );
     }
 
     // An interrupted external run must never be resumed with the next Daily turn's credentials.

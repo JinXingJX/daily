@@ -1,6 +1,6 @@
 use daily_app_protocol::events::{
-    ERR_FRAME_TOO_LARGE, ERR_INVALID_REQUEST, ERR_RESPONSE_TOO_LARGE, ERR_STARTUP_FAILED,
-    ERR_UNSUPPORTED_PROTOCOL,
+    ERR_FRAME_TOO_LARGE, ERR_INVALID_REQUEST, ERR_RESPONSE_TOO_LARGE, ERR_SERVER_BUSY,
+    ERR_STARTUP_FAILED, ERR_UNSUPPORTED_PROTOCOL,
 };
 use daily_app_protocol::{
     read_protocol_frame, FrameRead, OutgoingFrame, ProtocolError, RequestFrame, MAX_FRAME_BYTES,
@@ -185,6 +185,7 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
 
     let request_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
     let mut in_flight = tokio::task::JoinSet::new();
+    let mut shut_down = false;
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut frame = Vec::new();
     loop {
@@ -224,6 +225,7 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
         if request.method == "shutdown" {
             in_flight.abort_all();
             runtime.shutdown();
+            shut_down = true;
             writer
                 .send(&OutgoingFrame::Response {
                     id: request.id,
@@ -235,8 +237,13 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
             break;
         }
 
-        let Ok(permit) = request_slots.clone().acquire_owned().await else {
-            break;
+        let Ok(permit) = request_slots.clone().try_acquire_owned() else {
+            writer.error(
+                request.id,
+                ERR_SERVER_BUSY,
+                format!("Daily app-server exceeded {MAX_CONCURRENT_REQUESTS} concurrent requests."),
+            );
+            continue;
         };
         let runtime = runtime.clone();
         let response_writer = writer.clone();
@@ -276,7 +283,9 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
     }
 
     in_flight.abort_all();
-    runtime.shutdown();
+    if !shut_down {
+        runtime.shutdown();
+    }
     Ok(())
 }
 

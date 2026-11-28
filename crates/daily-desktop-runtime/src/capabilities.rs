@@ -448,7 +448,7 @@ impl CapabilityToolSpec {
             scope.require_approval || scope.delegated_objects.is_some(),
         )?;
         let _ = app.emit(
-            "capabilities://changed",
+            daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
             json!({"sessionId": scope.session_id}),
         );
         if tool.effect == PluginToolEffect::Workflow && task["status"] != "approval" {
@@ -667,7 +667,10 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
             }
         }
     };
-    let _ = app.emit("capabilities://changed", json!({"sessionId": session}));
+    let _ = app.emit(
+        daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+        json!({"sessionId": session}),
+    );
     Ok(out)
 }
 
@@ -711,7 +714,10 @@ pub(crate) fn respond(app: &RuntimeContext, input: Value) -> Result<Value, Strin
         )?;
         Ok((session, resumed))
     })?;
-    let _ = app.emit("capabilities://changed", json!({"sessionId": session}));
+    let _ = app.emit(
+        daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+        json!({"sessionId": session}),
+    );
     Ok(result)
 }
 
@@ -837,7 +843,10 @@ pub(crate) async fn await_mcp_call_result(
 
         if status == "denied" {
             let _ = mark_delivered(store, call_id);
-            let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+            let _ = app.emit(
+                daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+                json!({"sessionId": session_id}),
+            );
             return Err("The user declined plugin tool access.".into());
         }
 
@@ -848,7 +857,10 @@ pub(crate) async fn await_mcp_call_result(
                     .rpc(&owner, "tasks.cancel", json!({"taskId": task}));
             }
             let _ = mark_delivered(store, call_id);
-            let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+            let _ = app.emit(
+                daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+                json!({"sessionId": session_id}),
+            );
             return Err(error);
         }
 
@@ -857,7 +869,10 @@ pub(crate) async fn await_mcp_call_result(
             && task_id.is_some()
         {
             let _ = mark_delivered(store, call_id);
-            let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+            let _ = app.emit(
+                daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+                json!({"sessionId": session_id}),
+            );
             return Ok(json!({
                 "status": "queued",
                 "taskId": task_id,
@@ -873,7 +888,10 @@ pub(crate) async fn await_mcp_call_result(
                 .tasks
                 .rpc(&owner, "tasks.get", json!({"taskId": task_id}))?;
             let _ = mark_delivered(store, call_id);
-            let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+            let _ = app.emit(
+                daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+                json!({"sessionId": session_id}),
+            );
             if task_status == "completed" {
                 if task["result"].to_string().len() > crate::limits::MAX_ASYNC_TOOL_RESULT_BYTES {
                     return Err("The tool result is too large. Request a smaller page.".into());
@@ -918,7 +936,10 @@ fn cancel_mcp_call(app: &RuntimeContext, session_id: u64, call_id: &str) -> Resu
         .map_err(err)?;
         Ok(())
     })?;
-    let _ = app.emit("capabilities://changed", json!({"sessionId": session_id}));
+    let _ = app.emit(
+        daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+        json!({"sessionId": session_id}),
+    );
     Ok(())
 }
 
@@ -1140,7 +1161,10 @@ pub(crate) fn set_focus(app: &RuntimeContext, input: Value) -> Result<Value, Str
             params![session_id as i64, json!(object).to_string(), after as i64, crate::util::unix_timestamp() as i64]).map_err(err)?;
         Ok(json!(object))
     })?;
-    let _ = app.emit("capabilities://changed", json!({"sessionId":session_id}));
+    let _ = app.emit(
+        daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+        json!({"sessionId":session_id}),
+    );
     Ok(object)
 }
 

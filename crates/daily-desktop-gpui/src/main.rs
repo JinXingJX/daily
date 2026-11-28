@@ -53,11 +53,16 @@ fn main() {
     });
     application.run(move |cx: &mut App| {
         cx.set_global(sidecar::WorkspaceRuntimes::default());
+        cx.set_global(preferences::WindowStateSaver::new(&background));
         cx.set_global(app::WorkspaceOpener::new(open_workspace));
         let shutdown = background.clone();
         cx.on_app_quit(move |cx| {
             let workers = cx.global::<sidecar::WorkspaceRuntimes>().clone();
-            let stopped = shutdown.spawn(workers.shutdown());
+            let saver = cx.global::<preferences::WindowStateSaver>().clone();
+            let stopped = shutdown.spawn(async move {
+                saver.flush().await;
+                workers.shutdown().await;
+            });
             async move {
                 let _ = stopped.await;
             }
@@ -109,7 +114,7 @@ fn open_workspace(
             ..Default::default()
         },
         move |window, cx| {
-            let window_saver = preferences::WindowStateSaver::new(&background);
+            let window_saver = cx.global::<preferences::WindowStateSaver>().clone();
             let entity = cx.new(|cx| {
                 if let Some(path) = &workspace {
                     window_saver.schedule(path.clone(), window.window_bounds());

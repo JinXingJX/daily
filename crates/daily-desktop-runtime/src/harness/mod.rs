@@ -30,7 +30,8 @@ pub const DEFAULT_NATIVE_HARNESS_ID: &str = "daily-native";
 pub const DEFAULT_ANTIGRAVITY_HARNESS_ID: &str = "antigravity-acp";
 pub const DEFAULT_CLAUDE_HARNESS_ID: &str = "claude-acp";
 pub const DEFAULT_CODEX_HARNESS_ID: &str = "codex-acp";
-pub const HARNESS_INTERACTION_EVENT_NAME: &str = "harness://interaction";
+pub const HARNESS_INTERACTION_EVENT_NAME: &str =
+    daily_app_protocol::events::EVENT_HARNESS_INTERACTION;
 pub const PRESET_THOUGHT_LEVELS: &[&str] = &["low", "medium", "high", "extra_high"];
 
 pub fn preset_thought_levels() -> Vec<String> {

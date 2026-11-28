@@ -1,4 +1,4 @@
-use gpui::{point, px, size, App, Bounds, WindowBounds};
+use gpui::{point, px, size, App, Bounds, Global, WindowBounds};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 const PREFERENCES_FILE: &str = "desktop-preferences.json";
@@ -102,38 +102,98 @@ impl Preferences {
     }
 }
 
-/// Coalesces frequent window resize/move updates and persists them off the UI thread.
+enum SaveCommand {
+    Window(PathBuf, WindowBounds),
+    Preferences(Preferences),
+    Flush(oneshot::Sender<()>),
+}
+
+/// App-global serialized actor coalescing window bounds and preference writes off the UI thread.
 #[derive(Clone)]
 pub struct WindowStateSaver {
-    sender: mpsc::UnboundedSender<(PathBuf, WindowBounds)>,
+    sender: mpsc::UnboundedSender<SaveCommand>,
 }
+
+impl Global for WindowStateSaver {}
 
 impl WindowStateSaver {
     pub fn new(background: &Handle) -> Self {
-        let (sender, mut receiver) = mpsc::unbounded_channel::<(PathBuf, WindowBounds)>();
+        let (sender, mut receiver) = mpsc::unbounded_channel::<SaveCommand>();
         background.spawn(async move {
-            while let Some(mut pending) = receiver.recv().await {
-                let deadline = tokio::time::Instant::now() + WINDOW_SAVE_DEBOUNCE;
-                loop {
-                    tokio::select! {
-                        next = receiver.recv() => match next {
-                            Some(update) => pending = update,
-                            None => break,
-                        },
-                        _ = tokio::time::sleep_until(deadline) => break,
+            let mut pending_windows: Vec<(PathBuf, WindowBounds)> = Vec::new();
+            let mut pending_prefs: Option<Preferences> = None;
+
+            fn record(
+                cmd: SaveCommand,
+                pending_windows: &mut Vec<(PathBuf, WindowBounds)>,
+                pending_prefs: &mut Option<Preferences>,
+                flushers: &mut Vec<oneshot::Sender<()>>,
+            ) {
+                match cmd {
+                    SaveCommand::Window(workspace, bounds) => {
+                        pending_windows.retain(|(path, _)| path != &workspace);
+                        pending_windows.push((workspace, bounds));
+                    }
+                    SaveCommand::Preferences(prefs) => {
+                        *pending_prefs = Some(prefs);
+                    }
+                    SaveCommand::Flush(tx) => flushers.push(tx),
+                }
+            }
+
+            while let Some(first) = receiver.recv().await {
+                let mut flushers = Vec::new();
+                record(first, &mut pending_windows, &mut pending_prefs, &mut flushers);
+                if flushers.is_empty() {
+                    let deadline = tokio::time::Instant::now() + WINDOW_SAVE_DEBOUNCE;
+                    loop {
+                        tokio::select! {
+                            next = receiver.recv() => match next {
+                                Some(cmd) => {
+                                    record(cmd, &mut pending_windows, &mut pending_prefs, &mut flushers);
+                                    if !flushers.is_empty() {
+                                        break;
+                                    }
+                                }
+                                None => break,
+                            },
+                            _ = tokio::time::sleep_until(deadline) => break,
+                        }
                     }
                 }
-                let (workspace, bounds) = pending;
-                let result =
-                    tokio::task::spawn_blocking(move || remember_window(&workspace, bounds)).await;
-                match result {
-                    Ok(Err(error)) => {
-                        crate::log::warn("preferences", "remember_window failed", error)
+                while let Ok(cmd) = receiver.try_recv() {
+                    record(cmd, &mut pending_windows, &mut pending_prefs, &mut flushers);
+                }
+                let windows = std::mem::take(&mut pending_windows);
+                let prefs = pending_prefs.take();
+                if !windows.is_empty() || prefs.is_some() {
+                    let result = tokio::task::spawn_blocking(move || {
+                        if !windows.is_empty() {
+                            if let Err(error) = remember_windows_batch(&windows) {
+                                crate::log::warn(
+                                    "preferences",
+                                    "remember_windows_batch failed",
+                                    error,
+                                );
+                            }
+                        }
+                        if let Some(prefs) = prefs {
+                            if let Err(error) = prefs.save() {
+                                crate::log::warn(
+                                    "preferences",
+                                    "failed to save desktop preferences",
+                                    error,
+                                );
+                            }
+                        }
+                    })
+                    .await;
+                    if let Err(error) = result {
+                        crate::log::warn("preferences", "persistence task failed", error);
                     }
-                    Err(error) => {
-                        crate::log::warn("preferences", "remember_window task failed", error)
-                    }
-                    Ok(Ok(())) => {}
+                }
+                for tx in flushers {
+                    let _ = tx.send(());
                 }
             }
         });
@@ -141,7 +201,18 @@ impl WindowStateSaver {
     }
 
     pub fn schedule(&self, workspace: PathBuf, bounds: WindowBounds) {
-        let _ = self.sender.send((workspace, bounds));
+        let _ = self.sender.send(SaveCommand::Window(workspace, bounds));
+    }
+
+    pub fn schedule_preferences(&self, preferences: Preferences) {
+        let _ = self.sender.send(SaveCommand::Preferences(preferences));
+    }
+
+    pub async fn flush(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.sender.send(SaveCommand::Flush(tx)).is_ok() {
+            let _ = rx.await;
+        }
     }
 }
 
@@ -233,34 +304,50 @@ fn load_window_state(data_dirs: &[PathBuf]) -> Option<SavedState> {
         })
 }
 
-pub fn remember_window(workspace: &Path, bounds: WindowBounds) -> Result<(), String> {
+pub fn remember_windows_batch(updates: &[(PathBuf, WindowBounds)]) -> Result<(), String> {
     let Some(root) = data_dirs().into_iter().next() else {
         return Ok(());
     };
+    remember_windows_batch_in(&root, updates)
+}
+
+fn remember_windows_batch_in(
+    root: &Path,
+    updates: &[(PathBuf, WindowBounds)],
+) -> Result<(), String> {
+    if updates.is_empty() {
+        return Ok(());
+    }
     let path = root.join(WINDOW_STATE);
-    let bounds_value = bounds.get_bounds();
-    let record = SavedWindow {
-        workspace: workspace.to_path_buf(),
-        bounds: SavedBounds {
-            x: bounds_value.origin.x.into(),
-            y: bounds_value.origin.y.into(),
-            width: bounds_value.size.width.into(),
-            height: bounds_value.size.height.into(),
-        },
-        maximized: matches!(bounds, WindowBounds::Maximized(_)),
-    };
-    let mut windows = saved_windows();
-    windows.retain(|saved| saved.workspace != workspace);
-    windows.push(record);
+    let mut windows = load_window_state(&[root.to_path_buf()])
+        .map(|state| state.windows)
+        .unwrap_or_default();
+    let mut last_active = None;
+    for (workspace, bounds) in updates {
+        let bounds_value = bounds.get_bounds();
+        let record = SavedWindow {
+            workspace: workspace.clone(),
+            bounds: SavedBounds {
+                x: bounds_value.origin.x.into(),
+                y: bounds_value.origin.y.into(),
+                width: bounds_value.size.width.into(),
+                height: bounds_value.size.height.into(),
+            },
+            maximized: matches!(bounds, WindowBounds::Maximized(_)),
+        };
+        windows.retain(|saved| saved.workspace != *workspace);
+        windows.push(record);
+        last_active = Some(workspace.clone());
+    }
     if windows.len() > 12 {
         windows.drain(..windows.len() - 12);
     }
     let state = SavedState {
         version: 1,
-        last_active: Some(workspace.to_path_buf()),
+        last_active,
         windows,
     };
-    atomic_write_json(&root, &path, &state)
+    atomic_write_json(root, &path, &state)
 }
 
 fn atomic_write_json<T: Serialize>(root: &Path, path: &Path, value: &T) -> Result<(), String> {
@@ -361,5 +448,26 @@ mod tests {
             raw.preferences.get("custom:keep").map(String::as_str),
             Some("preserved")
         );
+    }
+
+    #[test]
+    fn batch_window_save_preserves_multiple_workspaces_without_clobbering() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws_a = temp.path().join("alpha");
+        let ws_b = temp.path().join("beta");
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+        let b1 = WindowBounds::Windowed(Bounds::new(
+            point(px(10.), px(20.)),
+            size(px(800.), px(600.)),
+        ));
+        let b2 = WindowBounds::Windowed(Bounds::new(
+            point(px(50.), px(60.)),
+            size(px(900.), px(700.)),
+        ));
+        remember_windows_batch_in(temp.path(), &[(ws_a.clone(), b1), (ws_b.clone(), b2)]).unwrap();
+        let state = load_window_state(&[temp.path().to_owned()]).unwrap();
+        assert_eq!(state.windows.len(), 2);
+        assert_eq!(state.last_active.as_ref(), Some(&ws_b));
     }
 }

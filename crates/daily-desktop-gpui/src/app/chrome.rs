@@ -537,7 +537,7 @@ impl Daily {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.preferences.sidebar_collapsed =
                                     !this.preferences.sidebar_collapsed;
-                                this.persist_preferences();
+                                this.persist_preferences(cx);
                                 cx.notify();
                             }))
                             .child("☰"),

@@ -117,7 +117,7 @@ pub(crate) fn emit_interaction(
     if scoped {
         if observed {
             let _ = app.emit(
-                "session://state",
+                daily_app_protocol::events::EVENT_SESSION_STATE,
                 json!({"kind":"interactions_changed", "sessionId": event.session_id}),
             );
         }
@@ -157,11 +157,11 @@ pub(crate) fn emit_snapshot(
         // A request could have registered between constructing and publishing a legacy snapshot.
         let mut snapshot = snapshot.clone();
         snapshot.active_session = None;
-        app.emit("workspace://state", snapshot)?;
+        app.emit(daily_app_protocol::events::EVENT_WORKSPACE_STATE, snapshot)?;
     }
     for session_id in sessions {
         app.emit(
-            "session://state",
+            daily_app_protocol::events::EVENT_SESSION_STATE,
             json!({
                 "kind": "changed", "sessionId": session_id, "revision": snapshot.revision,
             }),
@@ -192,11 +192,14 @@ pub(crate) fn emit_turn_delta(app: &RuntimeContext, delta: TurnDelta) -> Result<
         delta.turn_patch.status.is_some() && observers.scopes.values().any(Option::is_none);
     drop(observers);
     if update_workspace {
-        app.emit("workspace://state", workspace_snapshot(&app.store)?)?;
+        app.emit(
+            daily_app_protocol::events::EVENT_WORKSPACE_STATE,
+            workspace_snapshot(&app.store)?,
+        )?;
     }
     if observed {
         app.emit(
-            "session://state",
+            daily_app_protocol::events::EVENT_SESSION_STATE,
             json!({"kind": "delta", "sessionId": delta.session_id, "delta": delta}),
         )?;
     }

@@ -288,13 +288,17 @@ impl RunContext {
         }
     }
     pub fn budget(&self) -> BudgetSnapshot {
-        self.shared.budget.lock().unwrap().clone()
+        self.shared
+            .budget
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     pub fn subscribe(&self) -> broadcast::Receiver<RunEventEnvelope> {
         self.shared.sender.subscribe()
     }
     pub fn events_after(&self, sequence: u64) -> EventPage {
-        let events = self.shared.events.lock().unwrap();
+        let events = self.shared.events.lock().unwrap_or_else(|e| e.into_inner());
         EventPage {
             truncated: events
                 .front()

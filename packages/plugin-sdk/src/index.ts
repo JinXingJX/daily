@@ -28,11 +28,10 @@ export type HostContext = {
 
 export type BoardNodeKind =
   | "agent_core"
-  | "plugin_surface"
   | "file_sheet"
-  | "note_card"
+  | "plugin_surface"
   | "zone_frame"
-  | "terminal_card";
+  | "note_card";
 
 export type NodeSovereignty =
   | "human_owned"
@@ -72,7 +71,6 @@ export type BoardEdge = {
 };
 
 export type BoardDocument = {
-  version: number;
   id: string;
   title: string;
   revision: number;
@@ -88,6 +86,8 @@ export type BoardSummary = {
   revision: number;
   updatedAt: number;
   nodeCount: number;
+  edgeCount: number;
+  provisionalCount: number;
 };
 
 export type BoardListResponse = { boards: BoardSummary[] };

@@ -16,3 +16,4 @@ pub const ERR_RESPONSE_TOO_LARGE: &str = "response_too_large";
 pub const ERR_INVALID_REQUEST: &str = "invalid_request";
 pub const ERR_UNSUPPORTED_PROTOCOL: &str = "unsupported_protocol";
 pub const ERR_STARTUP_FAILED: &str = "startup_failed";
+pub const ERR_SERVER_BUSY: &str = "server_busy";

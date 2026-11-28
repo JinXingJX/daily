@@ -679,13 +679,9 @@ impl Daily {
         .detach();
     }
 
-    pub(super) fn persist_preferences(&self) {
-        let prefs = self.preferences.clone();
-        self.background.spawn_blocking(move || {
-            if let Err(error) = prefs.save() {
-                crate::log::warn("preferences", "failed to save desktop preferences", error);
-            }
-        });
+    pub(super) fn persist_preferences(&self, cx: &App) {
+        cx.global::<crate::preferences::WindowStateSaver>()
+            .schedule_preferences(self.preferences.clone());
     }
 
     pub(super) fn toggle_theme_polarity(&mut self, cx: &mut Context<Self>) {
@@ -694,7 +690,7 @@ impl Daily {
         } else {
             "dark".into()
         };
-        self.persist_preferences();
+        self.persist_preferences(cx);
         cx.notify();
     }
 

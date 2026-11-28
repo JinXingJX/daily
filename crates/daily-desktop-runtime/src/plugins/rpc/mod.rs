@@ -268,7 +268,10 @@ pub(crate) async fn dispatch_plugin_host_rpc(
                 || result["task"]["kind"] == "daily.capability")
         {
             if let Some(emit) = emit {
-                let _ = emit("capabilities://changed", json!({}));
+                let _ = emit(
+                    daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+                    json!({}),
+                );
             }
         }
         if method == "tasks.claim" && result["task"]["kind"] == "daily.capability" {

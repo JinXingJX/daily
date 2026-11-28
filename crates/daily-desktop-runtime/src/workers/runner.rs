@@ -170,7 +170,10 @@ async fn managed_worker(app: RuntimeContext, claim: Value) {
                 "INSERT OR IGNORE INTO worker_agent_turns (session,turn,message) VALUES(?,?,?)",
                 params![session_id as i64, turn.id as i64, cursor],
             ).map(|_| ()).map_err(err))?;
-            let _ = app.emit("capabilities://changed", json!({}));
+            let _ = app.emit(
+                daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
+                json!({}),
+            );
         }
         let mut heartbeat = tokio::time::interval(Duration::from_secs(3));
         loop {

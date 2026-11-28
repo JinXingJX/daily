@@ -114,6 +114,7 @@ deduplicate by offset and request `terminal_history` after a gap.
 | `invalid_request` | The frame could not be decoded as a request |
 | `unsupported_protocol` | The request used a different protocol version or frame kind |
 | `response_too_large` | The result would exceed the frame limit |
+| `server_busy` | The sidecar reached its concurrent request cap (64 in-flight requests) |
 | `startup_failed` | Sent in a `fatal` frame when the sidecar cannot start |
 
 ## Timeouts

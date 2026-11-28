@@ -248,7 +248,7 @@ impl Journal {
                                 .entries
                                 .iter()
                                 .filter(|item| item.date == entry.date)
-                                .map(|item| word_count(&item.body))
+                                .map(|item| crate::text::count_words(&item.body, false))
                                 .sum();
                             journal.activity.insert(day, daily_total);
                         }
@@ -392,15 +392,11 @@ fn calendar(end: NaiveDate, weeks: u64) -> Vec<NaiveDate> {
         .collect()
 }
 
-fn word_count(text: &str) -> usize {
-    crate::text::count_words(text, false)
-}
-
 fn activity(entries: &[Entry]) -> BTreeMap<NaiveDate, usize> {
     let mut totals = BTreeMap::new();
     for entry in entries {
         if let Ok(day) = entry.date.parse() {
-            *totals.entry(day).or_default() += word_count(&entry.body);
+            *totals.entry(day).or_default() += crate::text::count_words(&entry.body, false);
         }
     }
     totals
@@ -501,7 +497,7 @@ impl Render for Journal {
                                     id,
                                     Cat::Olive,
                                     entry.date.clone(),
-                                    format!("{} 字", word_count(&entry.body)),
+                                    format!("{} 字", crate::text::count_words(&entry.body, false)),
                                     entry.label().to_owned(),
                                 )
                             } else {
