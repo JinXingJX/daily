@@ -1,5 +1,5 @@
 //! LLM-summary context compaction shared by in-run tool observations and
-//! cross-turn plugin agent sessions.
+//! cross-turn agent sessions.
 //!
 //! Selection and fallback truncation are pure so they can be tested without a
 //! model; only [`summarize`] talks to a provider.

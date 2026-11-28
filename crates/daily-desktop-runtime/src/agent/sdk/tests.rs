@@ -244,6 +244,7 @@ fn task(base_url: String, agents: Vec<AgentToolSpec>) -> AgentTask {
         sub_agents: SubAgentConfig {
             allow_create: true,
             isolate_context: false,
+            scope_item_schema: None,
             agents,
         },
         ..AgentTask::new("test", model(base_url), "do the job")
@@ -772,7 +773,7 @@ mod sub_agents {
             description: String::new(),
             instructions: "drafter instructions".into(),
             tools: vec!["t.lookup".into(), "t.write".into()],
-            object_scope: None,
+            scope: None,
             max_iterations: None,
         }
     }

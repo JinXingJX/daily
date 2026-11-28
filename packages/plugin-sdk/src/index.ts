@@ -269,7 +269,7 @@ export type AgentToolDefinition = {
  * back as ordinary `tool_call` responses with `subAgent` set.
  */
 export type AgentToolSpec = {
-  objectScope?: PluginObjectRef[];
+  scope?: PluginObjectRef[];
   id: string;
   name: string;
   description?: string;

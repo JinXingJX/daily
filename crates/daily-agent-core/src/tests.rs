@@ -72,7 +72,7 @@ fn child() -> AgentToolSpec {
         description: "Review a draft".into(),
         instructions: "Review precisely".into(),
         tools: vec!["draft.write".into()],
-        object_scope: None,
+        scope: None,
         max_iterations: Some(4),
     }
 }
@@ -194,4 +194,96 @@ async fn model_errors_keep_their_kind_across_the_core_boundary() {
     assert!(
         matches!(result, Err(AgentError::Model(error)) if error.kind == model::ModelErrorKind::Protocol)
     );
+}
+
+#[tokio::test]
+async fn scoped_delegation_uses_opaque_host_schema_and_enforces_narrowing() {
+    let seen_scope = Arc::new(Mutex::new(None));
+    let seen_scope_tool = Arc::clone(&seen_scope);
+    let scoped_tool = AgentTool::new_with_execution(
+        "doc.edit",
+        "Edit doc",
+        "Edit a scoped document",
+        json!({ "type": "object" }),
+        move |call| {
+            *seen_scope_tool.lock().unwrap() = call.delegated_scope;
+            Ok(AgentToolExecution::Completed(AgentToolResult::new(
+                "edited",
+            )))
+        },
+    )
+    .with_delegated_scope();
+
+    // Unscoped task omits `scope` from agent.create schema.
+    let mut unscoped = AgentTask::new("unscoped", ScriptedModel::new(vec![answer("ok")]), "hi");
+    unscoped.sub_agents.allow_create = true;
+    let model_unscoped = ScriptedModel::new(vec![answer("ok")]);
+    unscoped.model = model_unscoped.clone();
+    run_agent_task(unscoped, |_| Ok(())).await.unwrap();
+    {
+        let unscoped_requests = model_unscoped.requests.lock().unwrap();
+        let create_schema = &unscoped_requests[0]
+            .tools
+            .iter()
+            .find(|t| t.id == AGENT_CREATE_TOOL_ID)
+            .unwrap()
+            .input_schema;
+        assert!(create_schema["properties"].get("scope").is_none());
+    }
+
+    // Scoped task advertises host-defined opaque item schema, enforces scope, and passes it to tool calls.
+    let item_schema = json!({ "type": "string", "description": "Opaque resource handle" });
+    let model = ScriptedModel::new(vec![
+        call(
+            "c1",
+            AGENT_CREATE_TOOL_ID,
+            json!({
+                "id": "editor",
+                "name": "Editor",
+                "instructions": "Edit only within scope",
+                "tools": ["doc.edit"],
+                "scope": ["doc://alpha"]
+            }),
+        ),
+        call("c2", "subagent.editor", json!({ "task": "edit alpha" })),
+        call("c3", "doc.edit", json!({})),
+        answer("child edited"),
+        answer("parent done"),
+    ]);
+    let mut task = AgentTask::new("scoped", model.clone(), "delegate edit");
+    task.observation_budget = None;
+    task.tools = vec![scoped_tool.clone()];
+    task.sub_agents.allow_create = true;
+    task.sub_agents.scope_item_schema = Some(item_schema.clone());
+    let outcome = run_agent_task(task, |_| Ok(())).await.unwrap();
+    assert_eq!(outcome.final_text, "parent done");
+    assert_eq!(
+        *seen_scope.lock().unwrap(),
+        Some(vec![json!("doc://alpha")])
+    );
+
+    let scoped_requests = model.requests.lock().unwrap();
+    let advertised = &scoped_requests[0]
+        .tools
+        .iter()
+        .find(|t| t.id == AGENT_CREATE_TOOL_ID)
+        .unwrap()
+        .input_schema["properties"]["scope"]["items"];
+    assert_eq!(advertised, &item_schema);
+
+    // Narrowing: child cannot widen scope beyond parent's scope.
+    let child_tool = scoped_tool.for_delegate(&[json!("doc://alpha")]).unwrap();
+    assert!(child_tool.for_delegate(&[json!("doc://beta")]).is_err());
+    assert!(child_tool.for_delegate(&[]).is_err());
+    assert!(child_tool.for_delegate(&[json!("doc://alpha")]).is_ok());
+
+    // Legacy serialized `objectScope` deserializes into `scope`.
+    let legacy: AgentToolSpec = serde_json::from_value(json!({
+        "id": "legacy",
+        "name": "Legacy",
+        "instructions": "work",
+        "objectScope": [{ "tag": "x" }]
+    }))
+    .unwrap();
+    assert_eq!(legacy.scope, Some(vec![json!({ "tag": "x" })]));
 }

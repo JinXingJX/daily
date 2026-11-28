@@ -528,6 +528,7 @@ pub(crate) fn build_plugin_agent_task(
         sub_agents: SubAgentConfig {
             allow_create: input.sub_agents.allow_create,
             isolate_context: false,
+            scope_item_schema: None,
             agents: run_agents(run),
         },
         allow_handoff: input.allow_handoff,

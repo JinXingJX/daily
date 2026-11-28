@@ -1,4 +1,4 @@
-//! Tools offered to a task: executable tools, dynamic plugin tools, calls, results and observations.
+//! Tools offered to a task: executable tools, dynamic host tools, calls, results and observations.
 use super::*;
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,7 +91,7 @@ enum ToolDelegation {
     #[default]
     Unrestricted,
     ParentOnly,
-    ObjectScoped(Option<Vec<Value>>),
+    Scoped(Option<Vec<Value>>),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -265,9 +265,13 @@ impl AgentTool {
         self
     }
 
-    pub fn with_delegated_object_scope(mut self) -> Self {
-        self.delegation = ToolDelegation::ObjectScoped(None);
+    pub fn with_delegated_scope(mut self) -> Self {
+        self.delegation = ToolDelegation::Scoped(None);
         self
+    }
+
+    pub(crate) fn requires_delegated_scope(&self) -> bool {
+        matches!(self.delegation, ToolDelegation::Scoped(_))
     }
 
     pub(crate) fn can_delegate(&self) -> bool {
@@ -279,18 +283,18 @@ impl AgentTool {
         tool.delegation = match &self.delegation {
             ToolDelegation::Unrestricted => ToolDelegation::Unrestricted,
             ToolDelegation::ParentOnly => return Err(format!("{} cannot be delegated.", self.id)),
-            ToolDelegation::ObjectScoped(parent)
+            ToolDelegation::Scoped(parent)
                 if !scope.is_empty()
                     && scope.len() <= 128
                     && parent
                         .as_ref()
                         .is_none_or(|targets| scope.iter().all(|item| targets.contains(item))) =>
             {
-                ToolDelegation::ObjectScoped(Some(scope.to_vec()))
+                ToolDelegation::Scoped(Some(scope.to_vec()))
             }
-            ToolDelegation::ObjectScoped(_) => {
+            ToolDelegation::Scoped(_) => {
                 return Err(format!(
-                    "{} requires objectScope within the parent's scope.",
+                    "{} requires scope within the parent's scope.",
                     self.id
                 ))
             }
@@ -299,7 +303,7 @@ impl AgentTool {
     }
 
     pub async fn execute(&self, mut call: AgentToolCall) -> Result<AgentToolExecution, String> {
-        if let ToolDelegation::ObjectScoped(Some(scope)) = &self.delegation {
+        if let ToolDelegation::Scoped(Some(scope)) = &self.delegation {
             call.delegated_scope = Some(scope.clone());
         }
         match self.timeout {
@@ -429,7 +433,7 @@ impl AgentToolObservation {
     pub fn runtime_message(content: impl Into<String>) -> Self {
         Self {
             tool_id: RUNTIME_TOOL_ID.into(),
-            tool_name: "Daily runtime".into(),
+            tool_name: "Agent runtime".into(),
             rationale: "Runtime control message.".into(),
             input: Value::Null,
             pending_message: None,

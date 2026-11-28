@@ -1106,10 +1106,7 @@ pub(super) fn model_tool_definitions(task: &AgentTask) -> Vec<ModelToolDefinitio
         })
         .collect::<Vec<_>>();
     if task.sub_agents.allow_create {
-        definitions.push(agent_create_definition(
-            &task.tools,
-            task.sub_agents.isolate_context,
-        ));
+        definitions.push(agent_create_definition(&task.tools, &task.sub_agents));
     }
     definitions.extend(task.sub_agents.agents.iter().map(|spec| ModelToolDefinition {
         id: spec.tool_id(),

@@ -293,7 +293,7 @@ fn created_agents_are_kept_in_the_session_and_a_sub_agent_pause_names_its_agent(
         description: String::new(),
         instructions: "write".into(),
         tools: vec!["writer.write".into(), "writer.gone".into()],
-        object_scope: None,
+        scope: None,
         max_iterations: None,
     };
     let frame = SubAgentFrame {

@@ -50,7 +50,7 @@ fn agent(id: &str, model: &str) -> AgentDefinition {
         description: id.into(),
         instructions: format!("Work as {id}"),
         tools: vec![],
-        object_scope: None,
+        scope: None,
         max_iterations: Some(4),
     })
     .with_model(model)

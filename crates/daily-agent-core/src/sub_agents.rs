@@ -27,9 +27,14 @@ pub struct AgentToolSpec {
     /// Ids of parent tools the sub-agent may use.
     #[serde(default)]
     pub tools: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Opaque host-defined scope items constraining scoped delegated tools.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "objectScope"
+    )]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub object_scope: Option<Vec<Value>>,
+    pub scope: Option<Vec<Value>>,
     #[serde(default)]
     pub max_iterations: Option<usize>,
 }
@@ -50,6 +55,10 @@ pub struct SubAgentConfig {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub isolate_context: bool,
+    /// Optional host-provided JSON Schema for each entry in `scope` on `agent.create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub scope_item_schema: Option<Value>,
     #[serde(default)]
     pub agents: Vec<AgentToolSpec>,
 }
@@ -132,33 +141,60 @@ pub fn upsert_agent_tool_spec(agents: &mut Vec<AgentToolSpec>, spec: AgentToolSp
 
 pub(super) fn agent_create_definition(
     tools: &[AgentTool],
-    isolate_context: bool,
+    config: &SubAgentConfig,
 ) -> ModelToolDefinition {
     let ids = tools
         .iter()
         .filter(|tool| tool.can_delegate())
         .map(|tool| tool.id.as_str())
         .collect::<Vec<_>>();
+    let mut properties = serde_json::Map::from_iter([
+        (
+            "id".into(),
+            json!({ "type": "string", "description": "Short id: letters, digits, _ or -." }),
+        ),
+        ("name".into(), json!({ "type": "string" })),
+        (
+            "description".into(),
+            json!({ "type": "string", "description": "When to call it." }),
+        ),
+        (
+            "instructions".into(),
+            json!({ "type": "string", "description": "Its system prompt: role, what to do, what to return." }),
+        ),
+        (
+            "tools".into(),
+            json!({ "type": "array", "items": { "type": "string", "enum": ids }, "description": "Tool ids it may use." }),
+        ),
+        (
+            "maxIterations".into(),
+            json!({ "type": "number", "description": format!("Model steps it may take (default {SUB_AGENT_DEFAULT_ITERATIONS}, at most {SUB_AGENT_MAX_ITERATIONS}).") }),
+        ),
+    ]);
+    if tools.iter().any(AgentTool::requires_delegated_scope) || config.scope_item_schema.is_some() {
+        let item_schema = config
+            .scope_item_schema
+            .clone()
+            .unwrap_or_else(|| json!({}));
+        properties.insert(
+            "scope".into(),
+            json!({
+                "type": "array",
+                "items": item_schema,
+                "description": "Opaque scope items the child can access with scoped tools."
+            }),
+        );
+    }
     ModelToolDefinition {
         id: AGENT_CREATE_TOOL_ID.into(),
         name: "Create agent".into(),
         description: format!(
             "Create a specialised agent callable as {SUB_AGENT_TOOL_PREFIX}<id>. It receives your instructions and selected tools. {} It returns a text result. Define up to {MAX_SUB_AGENTS} agents.",
-            if isolate_context { "Include the necessary context in the assignment." } else { "It receives the current context blocks." }
+            if config.isolate_context { "Include the necessary context in the assignment." } else { "It receives the current context blocks." }
         ),
         input_schema: json!({
             "type": "object",
-            "properties": {
-                "id": { "type": "string", "description": "Short id: letters, digits, _ or -." },
-                "name": { "type": "string" },
-                "description": { "type": "string", "description": "When to call it." },
-                "instructions": { "type": "string", "description": "Its system prompt: role, what to do, what to return." },
-                "tools": { "type": "array", "items": { "type": "string", "enum": ids }, "description": "Tool ids it may use." },
-                "objectScope": { "type": "array", "items": { "type": "object", "properties": {
-                    "pluginId": { "type": "string" }, "kind": { "type": "string" }, "id": { "type": "string" }
-                }, "required": ["pluginId","kind","id"], "additionalProperties": false }, "description": "Exact plugin objects the child can access with its tools." },
-                "maxIterations": { "type": "number", "description": format!("Model steps it may take (default {SUB_AGENT_DEFAULT_ITERATIONS}, at most {SUB_AGENT_MAX_ITERATIONS}).") }
-            },
+            "properties": properties,
             "required": ["id", "name", "instructions"]
         }),
     }
@@ -186,7 +222,7 @@ pub(super) fn define_sub_agent(
         .iter()
         .filter(|tool| spec.tools.contains(&tool.id))
     {
-        tool.for_delegate(spec.object_scope.as_deref().unwrap_or_default())?;
+        tool.for_delegate(spec.scope.as_deref().unwrap_or_default())?;
     }
     upsert_agent_tool_spec(&mut task.sub_agents.agents, spec.clone());
     Ok(spec)
@@ -247,12 +283,13 @@ pub(super) fn sub_agent_task(
         task.context = parent.context.clone();
     }
     task.sub_agents.isolate_context = parent.sub_agents.isolate_context;
+    task.sub_agents.scope_item_schema = parent.sub_agents.scope_item_schema.clone();
     task.tools = parent
         .tools
         .iter()
         .filter(|t| spec.tools.contains(&t.id))
         .map(|tool| {
-            tool.for_delegate(spec.object_scope.as_deref().unwrap_or_default())
+            tool.for_delegate(spec.scope.as_deref().unwrap_or_default())
                 .map_err(AgentError::Output)
         })
         .collect::<Result<Vec<_>, _>>()?;

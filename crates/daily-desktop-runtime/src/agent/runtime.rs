@@ -132,6 +132,7 @@ where
         sub_agents: super::sdk::SubAgentConfig {
             allow_create: native_chat,
             isolate_context: native_chat,
+            scope_item_schema: native_chat.then(crate::capabilities::object_ref_schema),
             ..Default::default()
         },
         allow_handoff: false,

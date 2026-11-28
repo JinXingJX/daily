@@ -463,6 +463,19 @@ impl CapabilityToolSpec {
     }
 }
 
+pub(crate) fn object_ref_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "pluginId": { "type": "string" },
+            "kind": { "type": "string" },
+            "id": { "type": "string" }
+        },
+        "required": ["pluginId", "kind", "id"],
+        "additionalProperties": false
+    })
+}
+
 pub(crate) fn tools(
     app: &RuntimeContext,
     session_id: u64,
@@ -510,7 +523,7 @@ pub(crate) fn tools(
                 },
             );
             if delegated {
-                bound.with_delegated_object_scope()
+                bound.with_delegated_scope()
             } else {
                 bound.parent_only()
             }

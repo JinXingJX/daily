@@ -243,7 +243,7 @@ mod tests {
             description: "worker".into(),
             instructions: "work".into(),
             tools: vec![],
-            object_scope: None,
+            scope: None,
             max_iterations: Some(2),
         });
         let workflow = Workflow::serial(
