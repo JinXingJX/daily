@@ -5,8 +5,14 @@ use crate::terminal_sessions::{self, SavedTerminal};
 use crate::util::unix_timestamp;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use daily_app_protocol::events::{
+    EVENT_TERMINAL_CHANGED, EVENT_TERMINAL_EXIT, EVENT_TERMINAL_OUTPUT,
+};
+pub use daily_app_protocol::terminal::{
+    TerminalHistoryView, TerminalProgram, TerminalSessionView, TerminalStatus,
+};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -24,85 +30,34 @@ const MAX_COLS: u16 = 500;
 const MIN_ROWS: u16 = 5;
 const MAX_ROWS: u16 = 200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalStatus {
-    Running,
-    Exited,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalProgram {
-    #[default]
-    Shell,
-    Codex,
-    Claude,
-}
-
-impl TerminalProgram {
-    fn command(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Self::Shell => None,
-            Self::Codex => Some(("codex", "Codex")),
-            Self::Claude => Some(("claude", "Claude Code")),
-        }
+fn program_command(program: TerminalProgram) -> Option<(&'static str, &'static str)> {
+    match program {
+        TerminalProgram::Shell => None,
+        TerminalProgram::Codex => Some(("codex", "Codex")),
+        TerminalProgram::Claude => Some(("claude", "Claude Code")),
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalSessionView {
-    pub id: String,
-    pub title: String,
-    pub cwd: String,
-    pub shell: String,
-    pub cols: u16,
-    pub rows: u16,
-    pub status: TerminalStatus,
-    pub exit_code: Option<i32>,
-    pub created_at: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub project_id: Option<String>,
-    pub program: TerminalProgram,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub session_id: Option<String>,
-}
-
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTerminalInput {
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub cwd: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub title: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub cols: Option<u16>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub rows: Option<u16>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub project_id: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub program: Option<TerminalProgram>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub resume_id: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalWriteInput {
     pub id: String,
@@ -110,7 +65,6 @@ pub struct TerminalWriteInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalResizeInput {
     pub id: String,
@@ -119,20 +73,9 @@ pub struct TerminalResizeInput {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalIdInput {
     pub id: String,
-}
-
-#[derive(Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalHistoryView {
-    pub id: String,
-    pub data_base64: String,
-    pub start_offset: u64,
-    pub end_offset: u64,
 }
 
 #[derive(Default)]
@@ -306,7 +249,7 @@ impl TerminalManager {
         let status_token = (program == TerminalProgram::Claude)
             .then(terminal_sessions::create_claude_id)
             .transpose()?;
-        let cwd = if program.command().is_some() {
+        let cwd = if program_command(program).is_some() {
             let project_id = project_id
                 .as_deref()
                 .ok_or("Select a registered project before starting an agent terminal.")?;
@@ -319,7 +262,7 @@ impl TerminalManager {
 
         let order = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let id = format!("term-{order}");
-        let program_label = program.command().map_or("Terminal", |(_, label)| label);
+        let program_label = program_command(program).map_or("Terminal", |(_, label)| label);
         let default_title = cwd
             .file_name()
             .and_then(|name| name.to_str())
@@ -337,7 +280,7 @@ impl TerminalManager {
 
         let cols = input.cols.unwrap_or(DEFAULT_COLS).clamp(MIN_COLS, MAX_COLS);
         let rows = input.rows.unwrap_or(DEFAULT_ROWS).clamp(MIN_ROWS, MAX_ROWS);
-        let shell_program = match program.command() {
+        let shell_program = match program_command(program) {
             Some((command, label)) => crate::harness::resolve_executable(command)
                 .ok_or_else(|| format!("Could not find {label}. Install its CLI and try again."))?,
             None => PathBuf::from(default_shell()),
@@ -456,7 +399,7 @@ impl TerminalManager {
                             let chunk = &buf[..n];
                             let start_offset = thread_handle.append_scrollback(chunk);
                             let _ = thread_emit(
-                                "terminal://output",
+                                EVENT_TERMINAL_OUTPUT,
                                 json!({
                                     "id": thread_id,
                                     "dataBase64": STANDARD.encode(chunk),
@@ -475,18 +418,18 @@ impl TerminalManager {
                     runtime.exit_code = exit_code;
                 }
                 let _ = thread_emit(
-                    "terminal://exit",
+                    EVENT_TERMINAL_EXIT,
                     json!({
                         "id": thread_id,
                         "exitCode": exit_code,
                     }),
                 );
-                let _ = thread_emit("terminal://changed", json!({ "id": thread_id }));
+                let _ = thread_emit(EVENT_TERMINAL_CHANGED, json!({ "id": thread_id }));
             })
             .map_err(|error| format!("Failed to start terminal reader thread: {error}"))?;
 
         let view = handle.view();
-        let _ = emit("terminal://changed", json!({ "id": view.id }));
+        let _ = emit(EVENT_TERMINAL_CHANGED, json!({ "id": view.id }));
         Ok(view)
     }
 
@@ -576,7 +519,7 @@ impl TerminalManager {
             return Err("Terminal session was not found.".into());
         };
         handle.terminate();
-        let _ = emit("terminal://changed", json!({ "id": input.id }));
+        let _ = emit(EVENT_TERMINAL_CHANGED, json!({ "id": input.id }));
         Ok(json!({ "ok": true }))
     }
 

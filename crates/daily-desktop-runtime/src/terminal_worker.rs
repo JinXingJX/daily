@@ -3,6 +3,7 @@ use crate::runtime::{context::EventCallback, parse_input};
 use crate::state::persistence::WorkspaceFile;
 use crate::terminal::TerminalManager;
 use crate::{terminal_sessions, CoreError, CoreResult};
+use daily_app_protocol::events::EVENT_TERMINAL_OUTPUT;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -30,7 +31,7 @@ impl TerminalWorker {
             terminals: Arc::default(),
             observers,
             emit: Arc::new(move |event, payload| {
-                if event == "terminal://output" {
+                if event == EVENT_TERMINAL_OUTPUT {
                     let observed = demand.lock().is_ok_and(|observers| {
                         observers
                             .values()

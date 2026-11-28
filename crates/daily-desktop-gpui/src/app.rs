@@ -12,13 +12,15 @@ use crate::project::ProjectViewEvent;
 use crate::sidecar::{self, Sidecar, WorkspaceProcess, WorkspaceRuntimes};
 use crate::surfaces::plugin_surface::{plugin_display_name, studio_sovereignty_strip};
 use crate::terminal::{
-    ClaudeQuota, SavedTerminal, TerminalHistory, TerminalOutput, TerminalSession, TerminalView,
+    ClaudeQuota, SavedTerminal, TerminalHistory, TerminalOutput, TerminalProgram, TerminalSession,
+    TerminalStatus, TerminalView,
 };
 use crate::workspace::{
     accept_snapshot, DeltaOutcome, Interaction, Node, SessionSnapshot, SessionUpdate, Snapshot,
     Turn,
 };
 use crate::{theme, ui};
+use daily_app_protocol::events::{EVENT_BOARDS_CHANGED, EVENT_TERMINAL_CHANGED};
 use gpui::{
     div, prelude::*, px, rgb, Context, Div, Entity, FontWeight, KeyDownEvent, PathPromptOptions,
     ScrollHandle, SharedString, Stateful, Subscription, Task, Window,
@@ -596,32 +598,41 @@ impl Daily {
         cx: &mut Context<Self>,
     ) {
         let generation = self.generation;
-        self.board_observer = Some(cx.spawn(async move |view, cx| {
-            loop {
-                let event = events.recv().await;
-                let Ok(keep) = view.update(cx, |this, cx| {
-                    if this.generation != generation {
-                        return false;
-                    }
-                    match event {
-                        Ok(ev) if ev.name == "boards://changed" => {
-                            let id = this.canvas_stage.read(cx).board().id.clone();
-                            this.load_boards(id, cx);
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            let id = this.canvas_stage.read(cx).board().id.clone();
-                            this.load_boards(id, cx);
-                        }
-                        Err(broadcast::error::RecvError::Closed) => return false,
-                        _ => {}
-                    }
-                    true
-                }) else {
-                    break;
-                };
-                if !keep {
-                    break;
+        self.board_observer = Some(cx.spawn(async move |view, cx| loop {
+            let event = events.recv().await;
+            let Ok(keep) = view.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return false;
                 }
+                match event {
+                    Ok(ev) if ev.name == EVENT_BOARDS_CHANGED => {
+                        let current = this.canvas_stage.read(cx).board();
+                        let deleted = ev.payload["deleted"].as_bool().unwrap_or(false);
+                        let same_board =
+                            ev.payload["boardId"].as_str() == Some(current.id.as_str());
+                        let self_echo = !deleted
+                            && same_board
+                            && ev.payload["revision"]
+                                .as_u64()
+                                .is_some_and(|rev| rev <= current.revision);
+                        if !self_echo {
+                            let id = current.id.clone();
+                            this.load_boards(id, cx);
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let id = this.canvas_stage.read(cx).board().id.clone();
+                        this.load_boards(id, cx);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return false,
+                    _ => {}
+                }
+                true
+            }) else {
+                break;
+            };
+            if !keep {
+                break;
             }
         }));
     }
@@ -637,11 +648,7 @@ impl Daily {
                 .await
         });
         cx.spawn(async move |view, cx| {
-            match request
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|res| res)
-            {
+            match request.await.map_err(|e| e.to_string()).and_then(|res| res) {
                 Ok(saved) => {
                     let _ = view.update(cx, |this, cx| {
                         if this.generation == generation {
@@ -707,16 +714,14 @@ impl Daily {
 
     /// Renders a turn's native Agent-CLI execution path (thinking, tool calls + paired
     /// observations, inline approvals, checkpoint recovery) as a crisp vertical tree.
-    fn render_turn_trace(
-        &self,
-        session_id: u64,
-        turn: &Turn,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    fn render_turn_trace(&self, session_id: u64, turn: &Turn, cx: &Context<Self>) -> Option<Div> {
         let t = ui::t();
         let steps = build_trace_steps(turn);
         let step_count = steps.len();
-        let running = matches!(turn.status.as_str(), "running" | "queued" | "waiting_async_tool");
+        let running = matches!(
+            turn.status.as_str(),
+            "running" | "queued" | "waiting_async_tool"
+        );
         let failed = turn.status == "failed";
         if steps.is_empty() && !running && !failed {
             return None;
@@ -849,10 +854,7 @@ impl Daily {
 
         if failed {
             let turn_id = turn.id;
-            let code = turn
-                .error_code
-                .clone()
-                .unwrap_or_else(|| "执行中断".into());
+            let code = turn.error_code.clone().unwrap_or_else(|| "执行中断".into());
             tree = tree.child(
                 div()
                     .px(px(6.))
@@ -869,12 +871,15 @@ impl Daily {
                             .child(format!("已中断 ({code}) · 可复用已完成步骤")),
                     )
                     .child(
-                        ui::key(SharedString::from(format!("continue-turn-{turn_id}")), "从检查点继续")
-                            .h(px(24.))
-                            .px(px(8.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.continue_turn(session_id, turn_id, cx);
-                            })),
+                        ui::key(
+                            SharedString::from(format!("continue-turn-{turn_id}")),
+                            "从检查点继续",
+                        )
+                        .h(px(24.))
+                        .px(px(8.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.continue_turn(session_id, turn_id, cx);
+                        })),
                     ),
             );
         }
@@ -891,11 +896,7 @@ impl Daily {
                         .gap(px(6.))
                         .font_family(theme::MONO)
                         .text_size(px(11.))
-                        .child(
-                            div()
-                                .text_color(rgb(head_color))
-                                .child(head_dot),
-                        )
+                        .child(div().text_color(rgb(head_color)).child(head_dot))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1231,7 +1232,7 @@ impl Daily {
                 tokio::select! {
                     event = events.recv() => {
                         if view.update(cx, |this, cx| match event {
-                            Ok(event) if event.name == "terminal://changed" => this.list_terminals(cx),
+                            Ok(event) if event.name == EVENT_TERMINAL_CHANGED => this.list_terminals(cx),
                             Err(broadcast::error::RecvError::Lagged(_)) => this.list_terminals(cx),
                             _ => {}
                         }).is_err() { break; }
@@ -1425,7 +1426,11 @@ impl Daily {
                 },
             );
         }
-        if self.terminal_views.get(id).is_some_and(|terminal| terminal.observer.is_none()) {
+        if self
+            .terminal_views
+            .get(id)
+            .is_some_and(|terminal| terminal.observer.is_none())
+        {
             self.attach_terminal(id.to_owned(), cx);
         }
         if self.active_terminal.as_deref() != Some(id) {
@@ -1434,7 +1439,7 @@ impl Daily {
             if self
                 .terminals
                 .iter()
-                .any(|terminal| terminal.id == id && terminal.program.as_deref() == Some("claude"))
+                .any(|terminal| terminal.id == id && terminal.program == TerminalProgram::Claude)
             {
                 self.watch_claude_quota(id.to_owned(), cx);
             }
@@ -1887,7 +1892,7 @@ impl Daily {
             this.start_terminal(
                 entry.project_id.clone(),
                 entry.cwd.clone(),
-                entry.program.clone(),
+                entry.program.as_str().to_string(),
                 Some(entry.clone()),
                 cx,
             );
@@ -1952,30 +1957,31 @@ impl Daily {
             view.set_agent_watching(hint, cx);
             view
         });
-        self._project_subscription = Some(cx.subscribe(&project_view, |this, _, event, cx| {
-            match event {
-                ProjectViewEvent::AttachReference(reference) => {
-                    this.duplex_rail_open = true;
-                    this.attach_ref(reference.clone(), cx);
-                }
-                ProjectViewEvent::PinFileToBoard { path, snippet } => {
-                    this.canvas_stage.update(cx, |stage, cx| {
-                        stage.pin_node(
-                            PinSpec {
-                                kind: BoardNodeKind::FileSheet,
-                                title: format!("文件 · {path}"),
-                                subtitle: Some("已置入空间画板".into()),
-                                file_path: Some(path.clone()),
-                                plugin_id: None,
-                                body: Some(snippet.clone()),
-                            },
-                            cx,
-                        );
-                    });
-                    this.open_canvas(None, cx);
-                }
-            }
-        }));
+        self._project_subscription =
+            Some(
+                cx.subscribe(&project_view, |this, _, event, cx| match event {
+                    ProjectViewEvent::AttachReference(reference) => {
+                        this.duplex_rail_open = true;
+                        this.attach_ref(reference.clone(), cx);
+                    }
+                    ProjectViewEvent::PinFileToBoard { path, snippet } => {
+                        this.canvas_stage.update(cx, |stage, cx| {
+                            stage.pin_node(
+                                PinSpec {
+                                    kind: BoardNodeKind::FileSheet,
+                                    title: format!("文件 · {path}"),
+                                    subtitle: Some("已置入空间画板".into()),
+                                    file_path: Some(path.clone()),
+                                    plugin_id: None,
+                                    body: Some(snippet.clone()),
+                                },
+                                cx,
+                            );
+                        });
+                        this.open_canvas(None, cx);
+                    }
+                }),
+            );
         self.project_view = Some(project_view);
         cx.notify();
     }
@@ -2353,8 +2359,8 @@ impl Daily {
                     .map(|b| (b.id.clone(), b.title.clone(), b.node_count))
                     .collect()
             };
-            list = list.child(
-                section("画板").children(board_entries.into_iter().map(|(id, title, count)| {
+            list = list.child(section("画板").children(board_entries.into_iter().map(
+                |(id, title, count)| {
                     let is_current = self.canvas_open && active_board_id == id;
                     let target = id.clone();
                     ui::nav_row(SharedString::from(format!("board-nav-{id}")), is_current)
@@ -2363,8 +2369,8 @@ impl Daily {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_canvas(Some(target.clone()), cx);
                         }))
-                })),
-            );
+                },
+            )));
 
             let mut projects = div().flex().flex_col().flex_none().gap(px(2.)).child(
                 div()
@@ -2462,22 +2468,31 @@ impl Daily {
                                     SharedString::from(format!("worktree-changes-{checkout_id}")),
                                     "Diff",
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.inspect_project(branch.clone(), scope.clone(), true, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.inspect_project(
+                                            branch.clone(),
+                                            scope.clone(),
+                                            true,
+                                            cx,
+                                        );
+                                    },
+                                )),
                             )
                             .child(
                                 quiet(
                                     SharedString::from(format!("worktree-chat-{checkout_id}")),
                                     "+会话",
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.new_session_in_checkout(
-                                        Some(project_id.clone()),
-                                        Some(checkout_id.clone()),
-                                        cx,
-                                    );
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.new_session_in_checkout(
+                                            Some(project_id.clone()),
+                                            Some(checkout_id.clone()),
+                                            cx,
+                                        );
+                                    },
+                                )),
                             )
                     }))
                     .children(
@@ -2488,7 +2503,7 @@ impl Daily {
                                     && !self.terminals.iter().any(|terminal| {
                                         terminal.session_id.as_deref()
                                             == Some(saved.session_id.as_str())
-                                            && terminal.status != "exited"
+                                            && terminal.status != TerminalStatus::Exited
                                     })
                             })
                             .map(|saved| self.saved_terminal_button(saved, cx)),
@@ -2517,7 +2532,7 @@ impl Daily {
                                     project_id: project.id.clone(),
                                     cwd: project.path.clone(),
                                     title,
-                                    program: "codex".into(),
+                                    program: TerminalProgram::Codex,
                                 },
                                 cx,
                             )
@@ -2567,18 +2582,16 @@ impl Daily {
                         }),
                     )
                 };
-                block = block
-                    .child(self.terminal_actions(project, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(px(10.))
-                            .pl(px(16.))
-                            .children(inspect)
-                            .child(wt_btn)
-                            .child(history),
-                    );
+                block = block.child(self.terminal_actions(project, cx)).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(10.))
+                        .pl(px(16.))
+                        .children(inspect)
+                        .child(wt_btn)
+                        .child(history),
+                );
                 projects = projects.child(block);
             }
             list = list.child(projects);
@@ -2587,7 +2600,7 @@ impl Daily {
                 list = list.child(section("终端").children(self.terminals.iter().map(
                     |terminal| {
                         let id = terminal.id.clone();
-                        let exited = terminal.status == "exited";
+                        let exited = terminal.status == TerminalStatus::Exited;
                         ui::nav_row(
                             SharedString::from(terminal.id.clone()),
                             self.active_terminal.as_deref() == Some(&terminal.id),
@@ -2604,13 +2617,15 @@ impl Daily {
                         } else {
                             t.status_online
                         }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_terminal(&id, cx);
-                            if let Some(terminal) = this.terminal_views.get(&id) {
-                                let focus = terminal.view.read(cx).focus().clone();
-                                window.focus(&focus, cx);
-                            }
-                        }))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open_terminal(&id, cx);
+                                if let Some(terminal) = this.terminal_views.get(&id) {
+                                    let focus = terminal.view.read(cx).focus().clone();
+                                    window.focus(&focus, cx);
+                                }
+                            },
+                        ))
                     },
                 )));
             }
@@ -2638,21 +2653,19 @@ impl Daily {
                             .justify_between()
                             .px(px(8.))
                             .child(ui::label("插件"))
-                            .child(
-                                quiet("plugin-directory", "管理").on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.canvas_open = false;
-                                        this.plugins_open = true;
-                                        this.settings_open = false;
-                                        this.extension = None;
-                                        this.builtin_open = None;
-                                        this.active_terminal = None;
-                                        this.claude_quota_task = None;
-                                        this.project_view = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                            .child(quiet("plugin-directory", "管理").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.canvas_open = false;
+                                    this.plugins_open = true;
+                                    this.settings_open = false;
+                                    this.extension = None;
+                                    this.builtin_open = None;
+                                    this.active_terminal = None;
+                                    this.claude_quota_task = None;
+                                    this.project_view = None;
+                                    cx.notify();
+                                },
+                            ))),
                     )
                     .children(spaces.into_iter().map(|(builtin, plugin)| {
                         ui::nav_row(
@@ -2670,9 +2683,7 @@ impl Daily {
                                 .truncate()
                                 .child(plugin.name.clone()),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_builtin(builtin, cx)
-                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_builtin(builtin, cx)))
                     })),
             );
         }
@@ -2713,11 +2724,11 @@ impl Daily {
                         cx.notify();
                     })),
                 )
-                .child(quiet("open-settings", "设置").on_click(cx.listener(
-                    |this, _, _, cx| {
+                .child(
+                    quiet("open-settings", "设置").on_click(cx.listener(|this, _, _, cx| {
                         this.open_settings(cx);
-                    },
-                )))
+                    })),
+                )
             });
 
         div()
@@ -2812,13 +2823,11 @@ impl Daily {
                             .child("DAILY"),
                     )
                     .child(ui::mono(format!("/ {workspace_name}")))
-                    .child(
-                        quiet("open-workspace-top", "切换").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.choose_directory(false, cx);
-                            },
-                        )),
-                    ),
+                    .child(quiet("open-workspace-top", "切换").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.choose_directory(false, cx);
+                        },
+                    ))),
             )
             .child(
                 div()
@@ -2833,13 +2842,11 @@ impl Daily {
                             },
                         )),
                     )
-                    .child(
-                        ui::top_tab("mode-canvas", "画板", is_canvas_mode).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.open_canvas(None, cx);
-                            },
-                        )),
-                    )
+                    .child(ui::top_tab("mode-canvas", "画板", is_canvas_mode).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.open_canvas(None, cx);
+                        }),
+                    ))
                     .child(
                         ui::top_tab("mode-files", "文件", is_file_mode).on_click(cx.listener(
                             move |this, _, _, cx| {
@@ -2868,13 +2875,15 @@ impl Daily {
                         ui::top_tab("mode-plugins", "插件", is_plugin_mode).on_click(cx.listener(
                             |this, _, _, cx| {
                                 if this.builtin_open.is_none() && !this.plugins_open {
-                                    if let Some(first_builtin) = this.snapshot.as_ref().and_then(|s| {
-                                        s.plugins
-                                            .installed
-                                            .iter()
-                                            .filter(|p| p.enabled)
-                                            .find_map(|p| BuiltinPlugin::from_id(&p.identifier))
-                                    }) {
+                                    if let Some(first_builtin) =
+                                        this.snapshot.as_ref().and_then(|s| {
+                                            s.plugins
+                                                .installed
+                                                .iter()
+                                                .filter(|p| p.enabled)
+                                                .find_map(|p| BuiltinPlugin::from_id(&p.identifier))
+                                        })
+                                    {
                                         this.open_builtin(first_builtin, cx);
                                     } else {
                                         this.canvas_open = false;
@@ -3069,12 +3078,12 @@ impl Daily {
                     .items_center()
                     .justify_between()
                     .child(ui::label("AGENT 执行路径"))
-                    .child(quiet("close-cli-rail", "×").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(
+                        quiet("close-cli-rail", "×").on_click(cx.listener(|this, _, _, cx| {
                             this.duplex_rail_open = false;
                             cx.notify();
-                        },
-                    ))),
+                        })),
+                    ),
             )
             .child(
                 div()
@@ -3105,8 +3114,13 @@ impl Daily {
                         )
                     })
                     .when(
-                        session.is_none() || (latest_turn.is_none() && self.interactions.is_empty()),
-                        |col| col.child(ui::muted("在下方输入指令，此处将按 CLI 执行树实时显示每一步工具调用。")),
+                        session.is_none()
+                            || (latest_turn.is_none() && self.interactions.is_empty()),
+                        |col| {
+                            col.child(ui::muted(
+                                "在下方输入指令，此处将按 CLI 执行树实时显示每一步工具调用。",
+                            ))
+                        },
                     ),
             )
             .child(
@@ -3270,7 +3284,7 @@ impl Render for Daily {
                 .terminals
                 .iter()
                 .find(|terminal| Some(&terminal.id) == self.active_terminal.as_ref())
-                .and_then(|terminal| terminal.program.as_deref());
+                .map(|terminal| terminal.program);
             let mut body = div()
                 .flex_1()
                 .min_h_0()
@@ -3280,7 +3294,7 @@ impl Render for Daily {
                 .px(px(24.))
                 .py(px(20.))
                 .child(terminal.view.clone());
-            if active_program == Some("codex") {
+            if active_program == Some(TerminalProgram::Codex) {
                 body = body.child(quota_bar(
                     &self.codex_windows,
                     self.codex_quota_updated,
@@ -3288,7 +3302,7 @@ impl Render for Daily {
                     self.codex_quota_error.as_deref(),
                 ));
             }
-            if active_program == Some("claude") {
+            if active_program == Some(TerminalProgram::Claude) {
                 let windows = self
                     .claude_quota
                     .as_ref()
@@ -3296,7 +3310,8 @@ impl Render for Daily {
                 let updated = self
                     .claude_quota
                     .as_ref()
-                    .and_then(|quota| chrono::DateTime::from_timestamp(quota.updated_at, 0))
+                    .and_then(|quota| i64::try_from(quota.updated_at).ok())
+                    .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
                     .map(|time| time.with_timezone(&chrono::Local));
                 body = body.child(quota_bar(windows, updated, "暂无 Claude 额度数据", None));
             }
@@ -3322,10 +3337,9 @@ impl Render for Daily {
                     self.journal.clone().map(Into::into),
                 ),
                 BuiltinPlugin::Writer => (crate::writer::ID, self.writer.clone().map(Into::into)),
-                BuiltinPlugin::Timeline => (
-                    crate::timeline::ID,
-                    self.timeline.clone().map(Into::into),
-                ),
+                BuiltinPlugin::Timeline => {
+                    (crate::timeline::ID, self.timeline.clone().map(Into::into))
+                }
                 BuiltinPlugin::ShortDrama => (
                     crate::short_drama::ID,
                     self.short_drama.clone().map(Into::into),
@@ -3455,7 +3469,9 @@ impl Render for Daily {
                             if let Some(tid) = message.turn_id {
                                 if let Some(turn) = turns_by_id.get(&tid) {
                                     rendered_turns.insert(tid);
-                                    if let Some(trace) = self.render_turn_trace(session_id, turn, cx) {
+                                    if let Some(trace) =
+                                        self.render_turn_trace(session_id, turn, cx)
+                                    {
                                         stream = stream.child(trace);
                                     }
                                     if !turn.partial_response.is_empty()
@@ -3574,16 +3590,11 @@ impl Render for Daily {
                                 .py(px(10.))
                                 .border_t(px(1.))
                                 .border_color(rgb(t.line_shell))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .max_w(px(740.))
-                                        .child(self.omnibar(
-                                            Some(session_id),
-                                            session.has_running_turn,
-                                            cx,
-                                        )),
-                                ),
+                                .child(div().w_full().max_w(px(740.)).child(self.omnibar(
+                                    Some(session_id),
+                                    session.has_running_turn,
+                                    cx,
+                                ))),
                         );
                 }
                 None => {

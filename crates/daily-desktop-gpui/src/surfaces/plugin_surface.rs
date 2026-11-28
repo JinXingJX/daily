@@ -73,7 +73,11 @@ pub fn render_plugin_bench_body(node: &BoardNode, lod: ZoomLod) -> Div {
                 .child(shot("S01 · LOCK", "雨夜广角", false))
                 .child(shot("S02 · LOCK", "窗前转头", false))
                 .child(shot(
-                    if shot3_draft { "S03 · DRAFT" } else { "S03 · OK" },
+                    if shot3_draft {
+                        "S03 · DRAFT"
+                    } else {
+                        "S03 · OK"
+                    },
                     "推门切入",
                     shot3_draft,
                 ))

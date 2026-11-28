@@ -8,15 +8,13 @@ use crate::canvas::board_model::{
     ZoomLod, MAX_ZOOM, MIN_ZOOM,
 };
 use crate::canvas::presence::compute_edge_tethers;
-use crate::surfaces::plugin_surface::{
-    plugin_cat_for, render_plugin_bench_body, sovereignty_pill,
-};
+use crate::surfaces::plugin_surface::{plugin_cat_for, render_plugin_bench_body, sovereignty_pill};
 use crate::theme::{self, alpha};
 use crate::ui;
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, EventEmitter,
-    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Point, ScrollEvent, SharedString, Window,
+    canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, EventEmitter, FontWeight,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
+    ScrollEvent, SharedString, Window,
 };
 use std::collections::HashSet;
 
@@ -77,7 +75,7 @@ impl EventEmitter<CanvasStageEvent> for CanvasStage {}
 
 impl CanvasStage {
     pub fn new(_cx: &mut Context<Self>) -> Self {
-        let board = BoardDocument::seeded_fallback();
+        let board = super::board_model::seeded_fallback();
         let vp = board.viewport;
         Self {
             board,
@@ -124,7 +122,7 @@ impl CanvasStage {
         projects: &[crate::workspace::Project],
         cx: &mut Context<Self>,
     ) {
-        if self.board.sync_worktree_zones(projects) {
+        if super::board_model::sync_worktree_zones(&mut self.board, projects) {
             self.persist(cx);
         }
     }
@@ -137,9 +135,9 @@ impl CanvasStage {
         };
         let center_wx = (self.last_view_size.0 * 0.5 - self.vp.x) / self.vp.zoom;
         let center_wy = (self.last_view_size.1 * 0.5 - self.vp.y) / self.vp.zoom;
-        let (x, y) = self
-            .board
-            .find_safe_slot((center_wx - w * 0.5, center_wy - h * 0.5), (w, h));
+        let (x, y) =
+            self.board
+                .find_safe_slot((center_wx - w * 0.5, center_wy - h * 0.5), (w, h), None);
         let id = format!("pin-{}", uuid::Uuid::new_v4().simple());
         self.board.nodes.push(BoardNode {
             id: id.clone(),
@@ -224,7 +222,10 @@ impl CanvasStage {
     }
 
     fn screen_to_world(&self, sx: f32, sy: f32) -> (f32, f32) {
-        ((sx - self.vp.x) / self.vp.zoom, (sy - self.vp.y) / self.vp.zoom)
+        (
+            (sx - self.vp.x) / self.vp.zoom,
+            (sy - self.vp.y) / self.vp.zoom,
+        )
     }
 
     fn persist(&mut self, cx: &mut Context<Self>) {
@@ -316,12 +317,7 @@ impl CanvasStage {
         }
     }
 
-    fn on_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(mode) = self.drag.take() else {
             return;
         };
@@ -343,7 +339,7 @@ impl CanvasStage {
                         .nodes
                         .iter()
                         .filter(|n| self.selected.contains(&n.id))
-                        .map(BoardNode::context_token)
+                        .map(super::board_model::node_context_token)
                         .collect();
                     cx.emit(CanvasStageEvent::LassoContext(tokens));
                 }
@@ -385,12 +381,7 @@ impl CanvasStage {
         }
     }
 
-    fn on_scroll(
-        &mut self,
-        event: &ScrollEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(24.));
         let dx = f32::from(delta.x);
         let dy = f32::from(delta.y);
@@ -457,7 +448,10 @@ impl CanvasStage {
             .border_b(px(1.))
             .border_color(rgb(t.line_shell))
             .when(node.kind == BoardNodeKind::PluginSurface, |h| {
-                h.child(ui::cat_square(plugin_cat_for(node.plugin_id.as_deref()), 8.))
+                h.child(ui::cat_square(
+                    plugin_cat_for(node.plugin_id.as_deref()),
+                    8.,
+                ))
             })
             .when(node.kind == BoardNodeKind::AgentCore, |h| {
                 h.child(ui::led(t.loom_active))
@@ -474,12 +468,7 @@ impl CanvasStage {
             )
             .child(sovereignty_pill(node.sovereignty));
 
-        let mut body = div()
-            .flex_1()
-            .p(px(10.))
-            .flex()
-            .flex_col()
-            .gap(px(6.));
+        let mut body = div().flex_1().p(px(10.)).flex().flex_col().gap(px(6.));
 
         match node.kind {
             BoardNodeKind::PluginSurface => {
@@ -578,19 +567,25 @@ impl CanvasStage {
             let mut right = div().flex().items_center().gap(px(6.));
             if let Some(fp) = file_open {
                 right = right.child(
-                    ui::link(SharedString::from(format!("open-file-{}", node.id)), "打开 ›")
-                        .text_size(px(11.))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(CanvasStageEvent::FocusFile(fp.clone()));
-                        })),
+                    ui::link(
+                        SharedString::from(format!("open-file-{}", node.id)),
+                        "打开 ›",
+                    )
+                    .text_size(px(11.))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(CanvasStageEvent::FocusFile(fp.clone()));
+                    })),
                 );
             } else if let Some(pid) = plugin_open {
                 right = right.child(
-                    ui::link(SharedString::from(format!("open-plugin-{}", node.id)), "进入 ›")
-                        .text_size(px(11.))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(CanvasStageEvent::FocusPlugin(pid.clone()));
-                        })),
+                    ui::link(
+                        SharedString::from(format!("open-plugin-{}", node.id)),
+                        "进入 ›",
+                    )
+                    .text_size(px(11.))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(CanvasStageEvent::FocusPlugin(pid.clone()));
+                    })),
                 );
             }
 
@@ -723,12 +718,14 @@ impl Render for CanvasStage {
             .border_color(rgb(t.line_shell))
             .child(
                 ui::track()
-                    .child(ui::segment("tool-pan", "拖曳", !self.lasso_tool).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.lasso_tool = false;
-                            cx.notify();
-                        }),
-                    ))
+                    .child(
+                        ui::segment("tool-pan", "拖曳", !self.lasso_tool).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.lasso_tool = false;
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(ui::segment("tool-lasso", "框选", self.lasso_tool).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.lasso_tool = true;
@@ -878,7 +875,11 @@ fn paint_backdrop(
         let p0 = point(px(ox + fx * vp.zoom + vp.x), px(oy + fy * vp.zoom + vp.y));
         let p3 = point(px(ox + tx * vp.zoom + vp.x), px(oy + ty * vp.zoom + vp.y));
         let line_hex = if edge.provisional {
-            if dark { 0xA394EB } else { 0x564796 }
+            if dark {
+                0xA394EB
+            } else {
+                0x564796
+            }
         } else if dark {
             0x4A4A56
         } else {
@@ -948,14 +949,8 @@ fn paint_hairline_curve(
     let c2x = x3 - span;
     let eval = |t: f32| -> Point<Pixels> {
         let it = 1. - t;
-        let x = it * it * it * x0
-            + 3. * it * it * t * c1x
-            + 3. * it * t * t * c2x
-            + t * t * t * x3;
-        let y = it * it * it * y0
-            + 3. * it * it * t * y0
-            + 3. * it * t * t * y3
-            + t * t * t * y3;
+        let x = it * it * it * x0 + 3. * it * it * t * c1x + 3. * it * t * t * c2x + t * t * t * x3;
+        let y = it * it * it * y0 + 3. * it * it * t * y0 + 3. * it * t * t * y3 + t * t * t * y3;
         point(px(x), px(y))
     };
 

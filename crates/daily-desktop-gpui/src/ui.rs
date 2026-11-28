@@ -314,11 +314,7 @@ pub fn link(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful
 /// Crisp 1px horizontal divider rule.
 pub fn rule() -> Div {
     let t = t();
-    div()
-        .w_full()
-        .h(px(1.))
-        .flex_none()
-        .bg(rgb(t.line_shell))
+    div().w_full().h(px(1.)).flex_none().bg(rgb(t.line_shell))
 }
 
 /// Full-bleed flat primary panel (zero outer border-radius, separated cleanly by 1px rules).
@@ -451,7 +447,11 @@ pub fn bubble(text: impl Into<SharedString>) -> Div {
 /// Compact inline notice bar (no big round lamp).
 pub fn notice(lamp: &'static str, warn: bool, text: impl Into<SharedString>) -> Div {
     let t = t();
-    let color = if warn { t.status_error } else { t.status_online };
+    let color = if warn {
+        t.status_error
+    } else {
+        t.status_online
+    };
     div()
         .px(px(10.))
         .py(px(6.))

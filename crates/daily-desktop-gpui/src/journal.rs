@@ -572,26 +572,21 @@ impl Render for Journal {
                         )
                         .child(div().text_size(px(16.)).child(self.body.clone())),
                 )
-                .child(
-                    div().flex().gap(px(8.)).child(save).child(
-                        ui::key("reset-journal", "放弃编辑")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.saving {
-                                    return;
-                                }
-                                if let Some(entry) = &this.editing {
-                                    this.title.update(cx, |title, cx| {
-                                        title.set_text(entry.title.clone(), cx)
-                                    });
-                                    this.body.update(cx, |body, cx| {
-                                        body.set_text(entry.body.clone(), cx)
-                                    });
-                                    this.error = None;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-                );
+                .child(div().flex().gap(px(8.)).child(save).child(
+                    ui::key("reset-journal", "放弃编辑").on_click(cx.listener(|this, _, _, cx| {
+                        if this.saving {
+                            return;
+                        }
+                        if let Some(entry) = &this.editing {
+                            this.title
+                                .update(cx, |title, cx| title.set_text(entry.title.clone(), cx));
+                            this.body
+                                .update(cx, |body, cx| body.set_text(entry.body.clone(), cx));
+                            this.error = None;
+                            cx.notify();
+                        }
+                    })),
+                ));
         } else if self.loading {
             editor = editor.child(ui::working("journal-loading", "LOADING"));
         } else {

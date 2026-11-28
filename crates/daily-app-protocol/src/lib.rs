@@ -1,3 +1,8 @@
+pub mod boards;
+pub mod events;
+pub mod project;
+pub mod terminal;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io;
@@ -24,7 +29,7 @@ pub struct RequestFrame {
     pub params: Value,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProtocolError {
     pub code: String,
@@ -96,5 +101,77 @@ where
                 FrameRead::Complete
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::boards::{default_seeded_board, BoardDocument, NodeSovereignty, HUMAN_AVOID_RADIUS};
+    use super::terminal::{
+        SavedTerminal, TerminalOutputEvent, TerminalProgram, TerminalSessionView, TerminalStatus,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn board_document_round_trips_and_repels_human_cursor() {
+        let mut board = default_seeded_board(1, 0);
+        let json = serde_json::to_string(&board).expect("serialize board");
+        let decoded: BoardDocument = serde_json::from_str(&json).expect("deserialize board");
+        assert_eq!(decoded.id, board.id);
+        assert_eq!(decoded.nodes.len(), board.nodes.len());
+
+        let (x, y) = board.find_safe_slot((100.0, 100.0), (320.0, 220.0), Some((200.0, 200.0)));
+        let cx = x + 160.0;
+        let cy = y + 110.0;
+        let dist = ((cx - 200.0).powi(2) + (cy - 200.0).powi(2)).sqrt();
+        assert!(
+            dist >= HUMAN_AVOID_RADIUS,
+            "slot too close to human cursor: {dist}"
+        );
+
+        let first_id = board.nodes[0].id.clone();
+        board.toggle_lock(&first_id);
+        assert_eq!(board.nodes[0].sovereignty, NodeSovereignty::HumanLocked);
+        assert!(!board.remove_node("agent-core-main"));
+        let prev_x = board.nodes[0].x;
+        assert!(board.move_node(&first_id, 6.0, 0.0));
+        assert_eq!(board.nodes[0].x, ((prev_x + 6.0) / 4.0).round() * 4.0);
+    }
+
+    #[test]
+    fn terminal_wire_types_deserialize_legacy_and_current_payloads() {
+        let session: TerminalSessionView = serde_json::from_value(json!({
+            "id": "term-1",
+            "title": "Codex",
+            "cwd": "/tmp",
+            "shell": "codex",
+            "status": "running",
+            "cols": 100,
+            "rows": 30,
+            "createdAt": 1234,
+            "program": "codex",
+        }))
+        .expect("deserialize TerminalSessionView");
+        assert_eq!(session.status, TerminalStatus::Running);
+        assert_eq!(session.program, TerminalProgram::Codex);
+        assert_eq!(session.program.as_str(), "codex");
+
+        let saved: SavedTerminal = serde_json::from_value(json!({
+            "sessionId": "abc",
+            "projectId": "proj-1",
+            "cwd": "/tmp",
+            "title": "Resume",
+            "program": "claude",
+        }))
+        .expect("deserialize SavedTerminal");
+        assert_eq!(saved.program, TerminalProgram::Claude);
+
+        let output: TerminalOutputEvent = serde_json::from_value(json!({
+            "id": "term-1",
+            "dataBase64": "aGVsbG8=",
+            "startOffset": 10,
+        }))
+        .expect("deserialize TerminalOutputEvent");
+        assert_eq!(output.end_offset(), 15);
     }
 }

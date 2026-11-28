@@ -648,8 +648,8 @@ impl Render for Writer {
                             ui::dyed("writer-save", "保存正文")
                                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         )
-                        .child(ui::key("writer-reset", "放弃编辑").on_click(
-                            cx.listener(|this, _, _, cx| {
+                        .child(ui::key("writer-reset", "放弃编辑").on_click(cx.listener(
+                            |this, _, _, cx| {
                                 if let Some(document) =
                                     this.document.as_ref().filter(|_| !this.busy)
                                 {
@@ -660,8 +660,8 @@ impl Render for Writer {
                                     this.error = None;
                                     cx.notify();
                                 }
-                            }),
-                        )),
+                            },
+                        ))),
                 );
         } else if !self.busy {
             content = content.child(ui::empty("选择或新建一个章节"));

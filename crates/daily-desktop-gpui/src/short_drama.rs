@@ -453,112 +453,111 @@ impl Render for ShortDrama {
                             }))
                     }))
             });
-        let content = div()
-            .id("drama-script-panel")
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .px(px(24.))
-            .py(px(20.))
-            .border_l_1()
-            .border_color(rgb(t.plate_line))
-            .overflow_y_scroll()
-            .when(self.busy, |view| {
-                view.child(ui::working("drama-busy", "WORKING"))
-            })
-            .when_some(self.error.clone(), |view, error| {
-                view.child(ui::error(error))
-            })
-            .when_some(
-                self.project
-                    .as_ref()
-                    .and_then(|project| project.production.as_ref()),
-                |view, job| {
-                    let running = job.status == "running";
-                    view.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .child(if running {
-                                ui::belt("production-belt", Cat::Mustard, 24., 24.)
-                                    .into_any_element()
-                            } else {
-                                ui::cat_square(Cat::Mustard, 24.).into_any_element()
-                            })
-                            .child(ui::label(format!("制片 · {}", job.stage)))
-                            .child(ui::muted(job.message.clone()).flex_1().min_w_0()),
-                    )
-                },
-            )
-            .when_some(self.current_scene(), |view, scene| {
-                view.child(ui::heading(scene.title.clone()))
-                    .when(!self.busy, |view| {
+        let content =
+            div()
+                .id("drama-script-panel")
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .px(px(24.))
+                .py(px(20.))
+                .border_l_1()
+                .border_color(rgb(t.plate_line))
+                .overflow_y_scroll()
+                .when(self.busy, |view| {
+                    view.child(ui::working("drama-busy", "WORKING"))
+                })
+                .when_some(self.error.clone(), |view, error| {
+                    view.child(ui::error(error))
+                })
+                .when_some(
+                    self.project
+                        .as_ref()
+                        .and_then(|project| project.production.as_ref()),
+                    |view, job| {
+                        let running = job.status == "running";
                         view.child(
-                            ui::paper()
-                                .px(px(32.))
-                                .py(px(24.))
-                                .text_size(px(15.))
-                                .child(self.script.clone()),
-                        )
-                        .child(
                             div()
                                 .flex()
-                                .gap(px(8.))
-                                .child(
-                                    ui::dyed("script-save", "保存剧本")
-                                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                                )
-                                .child(
-                                    ui::key("script-reset", "放弃编辑").on_click(
-                                        cx.listener(|this, _, _, cx| this.reset_editor(cx)),
-                                    ),
-                                ),
+                                .items_center()
+                                .gap(px(12.))
+                                .child(if running {
+                                    ui::belt("production-belt", Cat::Mustard, 24., 24.)
+                                        .into_any_element()
+                                } else {
+                                    ui::cat_square(Cat::Mustard, 24.).into_any_element()
+                                })
+                                .child(ui::label(format!("制片 · {}", job.stage)))
+                                .child(ui::muted(job.message.clone()).flex_1().min_w_0()),
                         )
-                    })
-                    .when(!scene.shots.is_empty(), |view| {
-                        view.child(ui::label(format!("分镜 SHOTS · {}", scene.shots.len())))
-                            .child(div().flex().flex_wrap().gap(px(16.)).children(
-                                scene.shots.iter().map(|shot| {
-                                    ui::paper()
-                                        .w(px(208.))
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .h(px(32.))
-                                                .px(px(12.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .font_family(theme::MONO)
-                                                .text_size(px(11.))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(rgb(theme::PAPER_INK_3))
-                                                .child(shot.label.clone())
-                                                .child(format!("{}s", shot.seconds)),
-                                        )
-                                        .child(
-                                            div()
-                                                .px(px(12.))
-                                                .pb(px(12.))
-                                                .text_size(px(13.))
-                                                .line_height(px(20.))
-                                                .child(shot.visual.clone()),
-                                        )
-                                }),
-                            ))
-                    })
-            })
-            .when(
-                !self.busy && self.project.is_some() && self.current_scene().is_none(),
-                |view| view.child(ui::empty("选择一个场景")),
-            )
-            .when(!self.busy && self.project.is_none(), |view| {
-                view.child(ui::empty("选择或新建一部作品"))
-            });
+                    },
+                )
+                .when_some(self.current_scene(), |view, scene| {
+                    view.child(ui::heading(scene.title.clone()))
+                        .when(!self.busy, |view| {
+                            view.child(
+                                ui::paper()
+                                    .px(px(32.))
+                                    .py(px(24.))
+                                    .text_size(px(15.))
+                                    .child(self.script.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        ui::dyed("script-save", "保存剧本")
+                                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                    )
+                                    .child(ui::key("script-reset", "放弃编辑").on_click(
+                                        cx.listener(|this, _, _, cx| this.reset_editor(cx)),
+                                    )),
+                            )
+                        })
+                        .when(!scene.shots.is_empty(), |view| {
+                            view.child(ui::label(format!("分镜 SHOTS · {}", scene.shots.len())))
+                                .child(div().flex().flex_wrap().gap(px(16.)).children(
+                                    scene.shots.iter().map(|shot| {
+                                        ui::paper()
+                                            .w(px(208.))
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .h(px(32.))
+                                                    .px(px(12.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .font_family(theme::MONO)
+                                                    .text_size(px(11.))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(rgb(theme::PAPER_INK_3))
+                                                    .child(shot.label.clone())
+                                                    .child(format!("{}s", shot.seconds)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(12.))
+                                                    .pb(px(12.))
+                                                    .text_size(px(13.))
+                                                    .line_height(px(20.))
+                                                    .child(shot.visual.clone()),
+                                            )
+                                    }),
+                                ))
+                        })
+                })
+                .when(
+                    !self.busy && self.project.is_some() && self.current_scene().is_none(),
+                    |view| view.child(ui::empty("选择一个场景")),
+                )
+                .when(!self.busy && self.project.is_none(), |view| {
+                    view.child(ui::empty("选择或新建一部作品"))
+                });
         div()
             .flex()
             .flex_col()

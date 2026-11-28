@@ -48,9 +48,17 @@ pub fn compute_edge_tethers(
         let dy = sy - cy;
         // True 8-direction octants using tan(22.5 deg) ~= 0.414.
         let arrow = if dx.abs() > dy.abs() * 2.414 {
-            if dx > 0. { "→" } else { "←" }
+            if dx > 0. {
+                "→"
+            } else {
+                "←"
+            }
         } else if dy.abs() > dx.abs() * 2.414 {
-            if dy > 0. { "↓" } else { "↑" }
+            if dy > 0. {
+                "↓"
+            } else {
+                "↑"
+            }
         } else {
             match (dx > 0., dy > 0.) {
                 (true, true) => "↘",
@@ -81,13 +89,15 @@ mod tests {
 
     #[test]
     fn emits_edge_tether_for_offscreen_provisional_node() {
-        let doc = BoardDocument::seeded_fallback();
+        let doc = crate::canvas::board_model::seeded_fallback();
         let viewport = BoardViewport {
             x: -900.,
             y: 0.,
             zoom: 1.,
         };
         let tethers = compute_edge_tethers(&doc, viewport, 800., 600.);
-        assert!(tethers.iter().any(|t| t.node_id == "agent-core-main" && t.arrow == "←"));
+        assert!(tethers
+            .iter()
+            .any(|t| t.node_id == "agent-core-main" && t.arrow == "←"));
     }
 }

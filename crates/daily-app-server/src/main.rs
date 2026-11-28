@@ -1,13 +1,38 @@
+use daily_app_protocol::events::{
+    ERR_FRAME_TOO_LARGE, ERR_INVALID_REQUEST, ERR_RESPONSE_TOO_LARGE, ERR_STARTUP_FAILED,
+    ERR_UNSUPPORTED_PROTOCOL,
+};
 use daily_app_protocol::{
     read_protocol_frame, FrameRead, OutgoingFrame, ProtocolError, RequestFrame, MAX_FRAME_BYTES,
     PROTOCOL_VERSION,
 };
 use daily_desktop_runtime::{CoreResult, DailyRuntime, TerminalWorker, WorkspaceWriteLock};
 use serde_json::{json, Value};
+use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::io::BufReader;
+use tokio::sync::Semaphore;
+
+const MAX_CONCURRENT_REQUESTS: usize = 64;
+
+#[derive(Debug)]
+enum SendError {
+    TooLarge(usize),
+    Serialize(String),
+    Io(String),
+}
+
+impl fmt::Display for SendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge(limit) => write!(f, "Protocol output frame exceeds {limit} bytes."),
+            Self::Serialize(error) => write!(f, "Failed to serialize protocol frame: {error}"),
+            Self::Io(error) => write!(f, "Failed to write protocol frame: {error}"),
+        }
+    }
+}
 
 #[derive(Clone)]
 struct ProtocolWriter {
@@ -21,23 +46,20 @@ impl ProtocolWriter {
         }
     }
 
-    fn send(&self, frame: &OutgoingFrame) -> Result<(), String> {
-        let line = serde_json::to_vec(frame)
-            .map_err(|error| format!("Failed to serialize protocol frame: {error}"))?;
+    fn send(&self, frame: &OutgoingFrame) -> Result<(), SendError> {
+        let line = serde_json::to_vec(frame).map_err(|e| SendError::Serialize(e.to_string()))?;
         if line.len() > MAX_FRAME_BYTES {
-            return Err(format!(
-                "Protocol output frame exceeds {MAX_FRAME_BYTES} bytes."
-            ));
+            return Err(SendError::TooLarge(MAX_FRAME_BYTES));
         }
         let mut stdout = self
             .stdout
             .lock()
-            .map_err(|_| "Protocol output is unavailable.".to_string())?;
+            .map_err(|_| SendError::Io("Protocol output is unavailable.".to_string()))?;
         stdout
             .write_all(&line)
             .and_then(|_| stdout.write_all(b"\n"))
             .and_then(|_| stdout.flush())
-            .map_err(|error| format!("Failed to write protocol frame: {error}"))
+            .map_err(|error| SendError::Io(error.to_string()))
     }
 
     fn error(&self, id: Value, code: &str, message: impl Into<String>) {
@@ -81,7 +103,7 @@ async fn main() {
     {
         let _ = writer.send(&OutgoingFrame::Fatal {
             error: ProtocolError {
-                code: "startup_failed".into(),
+                code: ERR_STARTUP_FAILED.into(),
                 message: error.clone(),
             },
         });
@@ -141,10 +163,12 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
     };
     let event_writer = writer.clone();
     let emit = move |event: &str, payload| {
-        event_writer.send(&OutgoingFrame::Event {
-            event: event.to_string(),
-            payload,
-        })
+        event_writer
+            .send(&OutgoingFrame::Event {
+                event: event.to_string(),
+                payload,
+            })
+            .map_err(|error| error.to_string())
     };
     let runtime = if terminal {
         Service::Terminal(TerminalWorker::new(project_root.clone(), emit))
@@ -152,14 +176,19 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
         Service::Workspace(DailyRuntime::new(project_root.clone(), emit)?)
     };
 
-    writer.send(&OutgoingFrame::Ready {
-        protocol_version: PROTOCOL_VERSION,
-        workspace_root: project_root.display().to_string(),
-    })?;
+    writer
+        .send(&OutgoingFrame::Ready {
+            protocol_version: PROTOCOL_VERSION,
+            workspace_root: project_root.display().to_string(),
+        })
+        .map_err(|error| error.to_string())?;
 
+    let request_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
+    let mut in_flight = tokio::task::JoinSet::new();
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut frame = Vec::new();
     loop {
+        while in_flight.try_join_next().is_some() {}
         frame.clear();
         match read_protocol_frame(&mut reader, &mut frame, MAX_FRAME_BYTES)
             .await
@@ -169,7 +198,7 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
             FrameRead::TooLarge => {
                 writer.error(
                     Value::Null,
-                    "frame_too_large",
+                    ERR_FRAME_TOO_LARGE,
                     format!("Protocol frame exceeds {MAX_FRAME_BYTES} bytes."),
                 );
                 continue;
@@ -180,33 +209,40 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
         let request = match serde_json::from_slice::<RequestFrame>(&frame) {
             Ok(request) => request,
             Err(error) => {
-                writer.error(Value::Null, "invalid_request", error.to_string());
+                writer.error(Value::Null, ERR_INVALID_REQUEST, error.to_string());
                 continue;
             }
         };
         if request.kind != "request" || request.protocol_version != PROTOCOL_VERSION {
             writer.error(
                 request.id,
-                "unsupported_protocol",
+                ERR_UNSUPPORTED_PROTOCOL,
                 format!("Daily app-server requires protocol version {PROTOCOL_VERSION}."),
             );
             continue;
         }
         if request.method == "shutdown" {
+            in_flight.abort_all();
             runtime.shutdown();
-            writer.send(&OutgoingFrame::Response {
-                id: request.id,
-                ok: true,
-                result: Some(json!({ "shuttingDown": true })),
-                error: None,
-            })?;
+            writer
+                .send(&OutgoingFrame::Response {
+                    id: request.id,
+                    ok: true,
+                    result: Some(json!({ "shuttingDown": true })),
+                    error: None,
+                })
+                .map_err(|error| error.to_string())?;
             break;
         }
 
+        let Ok(permit) = request_slots.clone().acquire_owned().await else {
+            break;
+        };
         let runtime = runtime.clone();
         let response_writer = writer.clone();
         let response_id = request.id.clone();
-        tokio::spawn(async move {
+        in_flight.spawn(async move {
+            let _permit = permit;
             let response = match runtime.invoke(request.method, request.params).await {
                 Ok(result) => OutgoingFrame::Response {
                     id: request.id,
@@ -225,15 +261,21 @@ async fn run(writer: ProtocolWriter, terminal: bool) -> Result<(), String> {
                 },
             };
             if let Err(error) = response_writer.send(&response) {
-                if error.starts_with("Protocol output frame exceeds") {
-                    response_writer.error(response_id, "response_too_large", error);
-                } else {
-                    eprintln!("{error}");
+                match error {
+                    SendError::TooLarge(_) => {
+                        response_writer.error(
+                            response_id,
+                            ERR_RESPONSE_TOO_LARGE,
+                            error.to_string(),
+                        );
+                    }
+                    SendError::Serialize(_) | SendError::Io(_) => eprintln!("{error}"),
                 }
             }
         });
     }
 
+    in_flight.abort_all();
     runtime.shutdown();
     Ok(())
 }

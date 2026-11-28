@@ -1,9 +1,13 @@
+use daily_app_protocol::events::{
+    EVENT_SESSION_STATE, EVENT_TERMINAL_OUTPUT, EVENT_WORKSPACE_STATE,
+};
 use daily_app_protocol::{
     read_protocol_frame, FrameRead, OutgoingFrame, RequestFrame, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,9 +21,36 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING: usize = 64;
 
+#[derive(Clone, Debug)]
+pub struct SidecarError {
+    pub code: Option<String>,
+    pub message: String,
+}
+
+impl SidecarError {
+    fn transport(message: impl Into<String>) -> Self {
+        Self {
+            code: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for SidecarError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.code.as_deref() {
+            Some(code) if !code.is_empty() && code != "command_failed" => {
+                write!(f, "[{code}] {}", self.message)
+            }
+            _ => f.write_str(&self.message),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Event {
     pub name: String,
+    pub payload: Value,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -30,7 +61,7 @@ enum Scope {
 }
 
 type StateChannels = Mutex<HashMap<Scope, broadcast::Sender<Arc<Value>>>>;
-type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>;
+type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value, SidecarError>>>>;
 
 #[derive(Clone)]
 pub struct Sidecar {
@@ -122,8 +153,15 @@ impl Sidecar {
                                 Ok(result.unwrap_or(Value::Null))
                             } else {
                                 Err(error.map_or_else(
-                                    || "Daily backend rejected the request".into(),
-                                    |error| error.message,
+                                    || {
+                                        SidecarError::transport(
+                                            "Daily backend rejected the request",
+                                        )
+                                    },
+                                    |error| SidecarError {
+                                        code: Some(error.code),
+                                        message: error.message,
+                                    },
                                 ))
                             };
                             let _ = reply.send(response);
@@ -132,12 +170,14 @@ impl Sidecar {
                     Ok(OutgoingFrame::Event { event, payload })
                         if matches!(
                             event.as_str(),
-                            "workspace://state" | "session://state" | "terminal://output"
+                            EVENT_WORKSPACE_STATE | EVENT_SESSION_STATE | EVENT_TERMINAL_OUTPUT
                         ) =>
                     {
                         let scope = match event.as_str() {
-                            "workspace://state" => Some(Scope::Workspace),
-                            "session://state" => payload["sessionId"].as_u64().map(Scope::Session),
+                            EVENT_WORKSPACE_STATE => Some(Scope::Workspace),
+                            EVENT_SESSION_STATE => {
+                                payload["sessionId"].as_u64().map(Scope::Session)
+                            }
                             _ => payload["id"]
                                 .as_str()
                                 .map(|id| Scope::Terminal(id.to_owned())),
@@ -151,8 +191,11 @@ impl Sidecar {
                             }
                         }
                     }
-                    Ok(OutgoingFrame::Event { event, .. }) => {
-                        let _ = response_events.send(Arc::new(Event { name: event }));
+                    Ok(OutgoingFrame::Event { event, payload }) => {
+                        let _ = response_events.send(Arc::new(Event {
+                            name: event,
+                            payload,
+                        }));
                     }
                     Ok(OutgoingFrame::Fatal { error }) => break error.message,
                     Ok(OutgoingFrame::Ready { .. }) => break "Unexpected backend handshake".into(),
@@ -163,7 +206,7 @@ impl Sidecar {
             failure_sender.send_replace(Some(reason.clone()));
             if let Ok(mut pending) = response_pending.lock() {
                 for (_, reply) in pending.drain() {
-                    let _ = reply.send(Err(reason.clone()));
+                    let _ = reply.send(Err(SidecarError::transport(reason.clone())));
                 }
             }
         });
@@ -248,20 +291,32 @@ impl Sidecar {
         method: &str,
         params: Value,
     ) -> Result<T, String> {
-        let response = tokio::time::timeout(COMMAND_TIMEOUT, self.request(method, params))
+        self.call_typed(method, params)
             .await
-            .map_err(|_| format!("Daily backend command {method} timed out"))??;
-        serde_json::from_value(response)
-            .map_err(|error| format!("Invalid {method} response: {error}"))
+            .map_err(|error| error.to_string())
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub async fn call_typed<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, SidecarError> {
+        let response = tokio::time::timeout(COMMAND_TIMEOUT, self.request(method, params))
+            .await
+            .map_err(|_| {
+                SidecarError::transport(format!("Daily backend command {method} timed out"))
+            })??;
+        serde_json::from_value(response)
+            .map_err(|error| SidecarError::transport(format!("Invalid {method} response: {error}")))
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value, SidecarError> {
         let _permit = self
             .shared
             .capacity
             .acquire()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| SidecarError::transport(e.to_string()))?;
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
         let mut frame = serde_json::to_vec(&RequestFrame {
             kind: "request".into(),
@@ -270,10 +325,12 @@ impl Sidecar {
             method: method.into(),
             params,
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| SidecarError::transport(error.to_string()))?;
         frame.push(b'\n');
         if frame.len() > MAX_FRAME_BYTES {
-            return Err("Daily backend request exceeds the frame limit".into());
+            return Err(SidecarError::transport(
+                "Daily backend request exceeds the frame limit",
+            ));
         }
 
         let (reply, response) = oneshot::channel();
@@ -282,9 +339,12 @@ impl Sidecar {
             id,
         };
         {
-            let mut pending = registration.pending.lock().map_err(|e| e.to_string())?;
+            let mut pending = registration
+                .pending
+                .lock()
+                .map_err(|e| SidecarError::transport(e.to_string()))?;
             if let Some(failure) = self.shared.failure.borrow().as_ref() {
-                return Err(failure.clone());
+                return Err(SidecarError::transport(failure.clone()));
             }
             pending.insert(id, reply);
         }
@@ -292,10 +352,10 @@ impl Sidecar {
             .writer
             .send(frame)
             .await
-            .map_err(|_| "Daily backend input is closed")?;
+            .map_err(|_| SidecarError::transport("Daily backend input is closed"))?;
         response
             .await
-            .map_err(|_| "Daily backend stopped before responding".to_string())?
+            .map_err(|_| SidecarError::transport("Daily backend stopped before responding"))?
     }
 }
 

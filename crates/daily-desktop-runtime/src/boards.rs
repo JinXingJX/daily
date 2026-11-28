@@ -10,7 +10,18 @@ use crate::fs_utils::{atomic_write, read_limited_utf8};
 use crate::limits::APP_PRIVATE_DIR_NAME;
 use crate::runtime::context::{EventCallback, RuntimeContext};
 use crate::util::{random_hex, unix_timestamp};
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use daily_app_protocol::boards::HUMAN_AVOID_RADIUS;
+use daily_app_protocol::boards::{
+    default_seeded_board as seeded_board_doc, BOARD_MAX_ZOOM, BOARD_MIN_ZOOM, MAX_BOARD_EDGES,
+    MAX_BOARD_NODES,
+};
+pub use daily_app_protocol::boards::{
+    BoardDocument, BoardEdge, BoardEdgeKind, BoardNode, BoardNodeKind, BoardSummary,
+    NodeSovereignty, DEFAULT_BOARD_ID,
+};
+use daily_app_protocol::events::EVENT_BOARDS_CHANGED;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,125 +29,9 @@ use std::sync::{Arc, Mutex};
 
 static BOARD_IO_LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) const DEFAULT_BOARD_ID: &str = "main";
 const BOARDS_DIR_NAME: &str = "boards";
 const MAX_BOARDS: usize = 64;
-const MAX_NODES: usize = 256;
-const MAX_EDGES: usize = 512;
 const MAX_BOARD_BYTES: u64 = 1024 * 1024;
-const HUMAN_AVOID_RADIUS: f32 = 220.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BoardNodeKind {
-    AgentCore,
-    FileSheet,
-    PluginSurface,
-    ZoneFrame,
-    NoteCard,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NodeSovereignty {
-    HumanOwned,
-    HumanLocked,
-    AgentProvisional,
-    CoOwned,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BoardEdgeKind {
-    DataPipe,
-    AgentTrace,
-    EvidenceLink,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardViewport {
-    pub x: f32,
-    pub y: f32,
-    pub zoom: f32,
-}
-
-impl Default for BoardViewport {
-    fn default() -> Self {
-        Self {
-            x: 0.,
-            y: 0.,
-            zoom: 1.,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardNode {
-    pub id: String,
-    pub kind: BoardNodeKind,
-    pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subtitle: Option<String>,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    pub sovereignty: NodeSovereignty,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_object_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author_agent: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardEdge {
-    pub id: String,
-    pub from_node: String,
-    pub to_node: String,
-    pub kind: BoardEdgeKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub provisional: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardDocument {
-    pub id: String,
-    pub title: String,
-    pub revision: u64,
-    pub updated_at: u64,
-    #[serde(default)]
-    pub viewport: BoardViewport,
-    #[serde(default)]
-    pub nodes: Vec<BoardNode>,
-    #[serde(default)]
-    pub edges: Vec<BoardEdge>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardSummary {
-    pub id: String,
-    pub title: String,
-    pub revision: u64,
-    pub updated_at: u64,
-    pub node_count: usize,
-    pub edge_count: usize,
-    pub provisional_count: usize,
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,15 +149,19 @@ fn validate_board(doc: &BoardDocument) -> Result<(), String> {
     if !doc.viewport.x.is_finite()
         || !doc.viewport.y.is_finite()
         || !doc.viewport.zoom.is_finite()
-        || !(0.2..=3.0).contains(&doc.viewport.zoom)
+        || !(BOARD_MIN_ZOOM..=BOARD_MAX_ZOOM).contains(&doc.viewport.zoom)
     {
         return Err("Board viewport contains invalid coordinates or zoom.".into());
     }
-    if doc.nodes.len() > MAX_NODES {
-        return Err(format!("Board exceeds maximum node limit ({MAX_NODES})."));
+    if doc.nodes.len() > MAX_BOARD_NODES {
+        return Err(format!(
+            "Board exceeds maximum node limit ({MAX_BOARD_NODES})."
+        ));
     }
-    if doc.edges.len() > MAX_EDGES {
-        return Err(format!("Board exceeds maximum edge limit ({MAX_EDGES})."));
+    if doc.edges.len() > MAX_BOARD_EDGES {
+        return Err(format!(
+            "Board exceeds maximum edge limit ({MAX_BOARD_EDGES})."
+        ));
     }
     for node in &doc.nodes {
         if node.id.is_empty() || node.id.len() > 96 || node.title.len() > 240 {
@@ -285,139 +184,7 @@ fn validate_board(doc: &BoardDocument) -> Result<(), String> {
 }
 
 pub(crate) fn default_seeded_board() -> BoardDocument {
-    let now = unix_timestamp();
-    BoardDocument {
-        id: DEFAULT_BOARD_ID.into(),
-        title: "主空间画板 · Main Studio".into(),
-        revision: 1,
-        updated_at: now,
-        viewport: BoardViewport {
-            x: 0.,
-            y: 0.,
-            zoom: 1.,
-        },
-        nodes: vec![
-            BoardNode {
-                id: "agent-core-main".into(),
-                kind: BoardNodeKind::AgentCore,
-                title: "Router · Agent Core".into(),
-                subtitle: Some("并行执行核 · 实时织迹".into()),
-                x: 68.,
-                y: 164.,
-                width: 248.,
-                height: 214.,
-                sovereignty: NodeSovereignty::CoOwned,
-                file_path: None,
-                plugin_id: None,
-                plugin_object_id: None,
-                worktree_branch: None,
-                body: Some("从此处射出光学纤维束，连接工作区文件与插件工作室。".into()),
-                author_agent: Some("Router".into()),
-            },
-            BoardNode {
-                id: "file-readme".into(),
-                kind: BoardNodeKind::FileSheet,
-                title: "工作区文件 · README.md".into(),
-                subtitle: Some("双击进入聚焦双工编辑".into()),
-                x: 420.,
-                y: 44.,
-                width: 300.,
-                height: 156.,
-                sovereignty: NodeSovereignty::HumanOwned,
-                file_path: Some("README.md".into()),
-                plugin_id: None,
-                plugin_object_id: None,
-                worktree_branch: Some("main".into()),
-                body: Some("拖动边缘端口可连线至 Agent Core；按住 Shift 框选即可将多实体注入指令台。".into()),
-                author_agent: None,
-            },
-            BoardNode {
-                id: "plugin-writer".into(),
-                kind: BoardNodeKind::PluginSurface,
-                title: "Writer · 稿纸工作面".into(),
-                subtitle: Some("Bench 嵌入式插件".into()),
-                x: 420.,
-                y: 232.,
-                width: 320.,
-                height: 184.,
-                sovereignty: NodeSovereignty::CoOwned,
-                file_path: None,
-                plugin_id: Some("daily.writer".into()),
-                plugin_object_id: None,
-                worktree_branch: None,
-                body: Some("支持人工直接编辑与 Writer-Worker 协同拟态续写，点击「展开工作室」进入全屏态。".into()),
-                author_agent: None,
-            },
-            BoardNode {
-                id: "plugin-timeline".into(),
-                kind: BoardNodeKind::PluginSurface,
-                title: "交易 Timeline · 催化刻度".into(),
-                subtitle: Some("Bench 嵌入式插件".into()),
-                x: 420.,
-                y: 448.,
-                width: 320.,
-                height: 144.,
-                sovereignty: NodeSovereignty::HumanOwned,
-                file_path: None,
-                plugin_id: Some("daily.trading_timeline".into()),
-                plugin_object_id: None,
-                worktree_branch: None,
-                body: Some("监控关键宏观与财报时间点，Worker 抓取的证据自动连线溯源。".into()),
-                author_agent: None,
-            },
-            BoardNode {
-                id: "plugin-short-drama".into(),
-                kind: BoardNodeKind::PluginSurface,
-                title: "短剧工坊 · 分镜台".into(),
-                subtitle: Some("Agent 拟态分镜草案".into()),
-                x: 786.,
-                y: 164.,
-                width: 316.,
-                height: 196.,
-                sovereignty: NodeSovereignty::AgentProvisional,
-                file_path: None,
-                plugin_id: Some("daily.short_drama".into()),
-                plugin_object_id: None,
-                worktree_branch: None,
-                body: Some("Shot 01–02 已人工锁定；Shot 03 为 Agent 拟态草案，点击「采纳」触发激光显影定稿。".into()),
-                author_agent: Some("ShortDrama-Worker".into()),
-            },
-        ],
-        edges: vec![
-            BoardEdge {
-                id: "edge-core-readme".into(),
-                from_node: "agent-core-main".into(),
-                to_node: "file-readme".into(),
-                kind: BoardEdgeKind::AgentTrace,
-                label: Some("READ".into()),
-                provisional: false,
-            },
-            BoardEdge {
-                id: "edge-core-writer".into(),
-                from_node: "agent-core-main".into(),
-                to_node: "plugin-writer".into(),
-                kind: BoardEdgeKind::DataPipe,
-                label: Some("CO-WRITE".into()),
-                provisional: false,
-            },
-            BoardEdge {
-                id: "edge-core-timeline".into(),
-                from_node: "agent-core-main".into(),
-                to_node: "plugin-timeline".into(),
-                kind: BoardEdgeKind::EvidenceLink,
-                label: Some("WATCH".into()),
-                provisional: false,
-            },
-            BoardEdge {
-                id: "edge-writer-drama".into(),
-                from_node: "plugin-writer".into(),
-                to_node: "plugin-short-drama".into(),
-                kind: BoardEdgeKind::DataPipe,
-                label: Some("ADAPT".into()),
-                provisional: true,
-            },
-        ],
-    }
+    seeded_board_doc(1, unix_timestamp())
 }
 
 fn ensure_default_board(root: &Path) -> Result<BoardDocument, String> {
@@ -542,7 +309,7 @@ pub(crate) fn save(app: &RuntimeContext, mut doc: BoardDocument) -> Result<Value
         write_board(root, &doc)?;
     }
     let _ = app.emit(
-        "boards://changed",
+        EVENT_BOARDS_CHANGED,
         json!({ "boardId": doc.id, "revision": doc.revision }),
     );
     serde_json::to_value(doc).map_err(|e| e.to_string())
@@ -562,7 +329,7 @@ pub(crate) fn delete(app: &RuntimeContext, input: DeleteBoardInput) -> Result<Va
         }
     }
     let _ = app.emit(
-        "boards://changed",
+        EVENT_BOARDS_CHANGED,
         json!({ "boardId": input.id, "deleted": true }),
     );
     Ok(json!({ "deleted": true, "id": input.id }))
@@ -571,7 +338,7 @@ pub(crate) fn delete(app: &RuntimeContext, input: DeleteBoardInput) -> Result<Va
 pub(crate) fn propose(app: &RuntimeContext, input: ProposeBoardInput) -> Result<Value, String> {
     let doc = apply_proposal(&app.store.project_root, input)?;
     let _ = app.emit(
-        "boards://changed",
+        EVENT_BOARDS_CHANGED,
         json!({ "boardId": doc.id, "revision": doc.revision }),
     );
     serde_json::to_value(doc).map_err(|e| e.to_string())
@@ -591,7 +358,7 @@ pub(crate) fn propose_from_rpc(
     let doc = apply_proposal(root, input)?;
     if let Some(emit) = emit {
         let _ = emit(
-            "boards://changed",
+            EVENT_BOARDS_CHANGED,
             json!({ "boardId": doc.id, "revision": doc.revision }),
         );
     }
@@ -637,8 +404,10 @@ pub(crate) fn apply_proposal(
             continue;
         }
 
-        if doc.nodes.len() >= MAX_NODES {
-            return Err(format!("Board reached maximum node limit ({MAX_NODES})."));
+        if doc.nodes.len() >= MAX_BOARD_NODES {
+            return Err(format!(
+                "Board reached maximum node limit ({MAX_BOARD_NODES})."
+            ));
         }
 
         let preferred = proposed
@@ -646,7 +415,7 @@ pub(crate) fn apply_proposal(
             .zip(proposed.y)
             .filter(|(x, y)| x.is_finite() && y.is_finite())
             .unwrap_or((420., 220.));
-        let (x, y) = find_human_safe_position(&doc.nodes, preferred, (width, height), avoid);
+        let (x, y) = doc.find_safe_slot(preferred, (width, height), avoid);
 
         doc.nodes.push(BoardNode {
             id: node_id,
@@ -668,7 +437,7 @@ pub(crate) fn apply_proposal(
     }
 
     for edge in input.edges {
-        if doc.edges.len() >= MAX_EDGES {
+        if doc.edges.len() >= MAX_BOARD_EDGES {
             break;
         }
         let from_exists = doc.nodes.iter().any(|n| n.id == edge.from_node);
@@ -696,55 +465,6 @@ pub(crate) fn apply_proposal(
     doc.updated_at = unix_timestamp();
     write_board(root, &doc)?;
     Ok(doc)
-}
-
-/// Spiral physics-repelled candidate search: never overlaps existing nodes (with 28px padding)
-/// and stays outside the Human's active viewport focal zone (`avoid_radius = 220px`).
-fn find_human_safe_position(
-    existing: &[BoardNode],
-    preferred: (f32, f32),
-    (w, h): (f32, f32),
-    avoid_focus: Option<(f32, f32)>,
-) -> (f32, f32) {
-    let pad = 28.0f32;
-    let fits = |cx: f32, cy: f32| -> bool {
-        let overlaps_node = existing.iter().any(|node| {
-            cx < node.x + node.width + pad
-                && cx + w + pad > node.x
-                && cy < node.y + node.height + pad
-                && cy + h + pad > node.y
-        });
-        if overlaps_node {
-            return false;
-        }
-        if let Some((ax, ay)) = avoid_focus {
-            let center_x = cx + w * 0.5;
-            let center_y = cy + h * 0.5;
-            let dist = ((center_x - ax).powi(2) + (center_y - ay).powi(2)).sqrt();
-            if dist < HUMAN_AVOID_RADIUS {
-                return false;
-            }
-        }
-        true
-    };
-
-    if fits(preferred.0, preferred.1) {
-        return preferred;
-    }
-
-    for ring in 1..=28 {
-        let radius = ring as f32 * 84.0;
-        for step in 0..12 {
-            let angle = (step as f32 / 12.0) * std::f32::consts::TAU;
-            let cx = (preferred.0 + angle.cos() * radius).round();
-            let cy = (preferred.1 + angle.sin() * radius).round();
-            if fits(cx, cy) {
-                return (cx, cy);
-            }
-        }
-    }
-
-    (preferred.0 + 360., preferred.1 + 200.)
 }
 
 #[cfg(test)]

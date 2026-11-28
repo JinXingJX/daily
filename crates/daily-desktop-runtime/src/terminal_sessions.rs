@@ -1,21 +1,11 @@
 use crate::fs_utils::{atomic_write_private, read_limited_utf8, sandbox::resolve_sandboxed_path};
-use crate::terminal::TerminalProgram;
 use crate::util::unix_timestamp;
-use serde::{Deserialize, Serialize};
+pub(crate) use daily_app_protocol::terminal::{ClaudeQuota, QuotaWindow, SavedTerminal};
+use serde::Deserialize;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const HISTORY_FILE: &str = ".daily/terminal-sessions.json";
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SavedTerminal {
-    pub session_id: String,
-    pub project_id: String,
-    pub cwd: String,
-    pub title: String,
-    pub program: TerminalProgram,
-}
 
 pub(crate) fn load(root: &Path) -> Result<Vec<SavedTerminal>, String> {
     let path = resolve_sandboxed_path(root, HISTORY_FILE)?;
@@ -69,21 +59,6 @@ struct ClaudeLimit {
     resets_at: u64,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ClaudeQuota {
-    updated_at: u64,
-    windows: Vec<ClaudeQuotaWindow>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ClaudeQuotaWindow {
-    used_percent: f64,
-    window_duration_mins: u32,
-    resets_at: u64,
-}
-
 pub(crate) fn status_path(root: &Path, token: &str) -> Result<PathBuf, String> {
     resolve_sandboxed_path(root, &format!(".daily/terminal-status/{token}.json"))
 }
@@ -124,16 +99,16 @@ pub fn write_claude_statusline() -> Result<(), String> {
     let windows = status
         .rate_limits
         .map(|limits| {
-            [(limits.five_hour, 300), (limits.seven_day, 10_080)]
+            [(limits.five_hour, 300u64), (limits.seven_day, 10_080u64)]
                 .into_iter()
                 .filter_map(|(limit, window_duration_mins)| {
                     let limit = limit?;
                     (0.0..=100.0)
                         .contains(&limit.used_percentage)
-                        .then_some(ClaudeQuotaWindow {
+                        .then_some(QuotaWindow {
                             used_percent: limit.used_percentage,
-                            window_duration_mins,
-                            resets_at: limit.resets_at,
+                            window_duration_mins: Some(window_duration_mins),
+                            resets_at: Some(limit.resets_at),
                         })
                 })
                 .collect()
@@ -158,7 +133,7 @@ pub(crate) fn claude_quota(root: &Path, token: &str) -> Result<Option<ClaudeQuot
     let mut quota: ClaudeQuota = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     quota
         .windows
-        .retain(|window| window.resets_at > unix_timestamp());
+        .retain(|window| window.resets_at.is_some_and(|at| at > unix_timestamp()));
     Ok(Some(quota))
 }
 

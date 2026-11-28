@@ -89,9 +89,10 @@ pub fn build_trace_steps(turn: &Turn) -> Vec<TraceStep> {
             "tool_call" => {
                 let raw_name = ev.tool_name.as_deref().unwrap_or(ev.title.as_str());
                 let verb = cli_verb(raw_name);
-                let (target, file_path) = summarize_tool_input(&ev.content, &ev.metadata, &ev.title);
-                let input_detail = (!ev.content.trim().is_empty())
-                    .then(|| pretty_json_or_raw(&ev.content));
+                let (target, file_path) =
+                    summarize_tool_input(&ev.content, &ev.metadata, &ev.title);
+                let input_detail =
+                    (!ev.content.trim().is_empty()).then(|| pretty_json_or_raw(&ev.content));
                 let idx = steps.len();
                 steps.push(TraceStep {
                     key: format!("t{}:{}", turn.id, ev.id),

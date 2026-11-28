@@ -7,68 +7,19 @@ use alacritty_terminal::{
     Term,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+pub use daily_app_protocol::terminal::{
+    ClaudeQuota, SavedTerminal, TerminalHistoryView as TerminalHistory,
+    TerminalOutputEvent as TerminalOutput, TerminalProgram, TerminalSessionView as TerminalSession,
+    TerminalStatus,
+};
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, size, Bounds, Context, ElementInputHandler,
     EntityInputHandler, FocusHandle, KeyDownEvent, Pixels, Point, UTF16Selection, Window,
 };
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use tokio::{runtime::Handle, sync::mpsc};
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalSession {
-    pub id: String,
-    pub title: String,
-    pub status: String,
-    pub cols: u16,
-    pub rows: u16,
-    pub program: Option<String>,
-    pub session_id: Option<String>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SavedTerminal {
-    pub session_id: String,
-    pub project_id: String,
-    pub cwd: String,
-    pub title: String,
-    pub program: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaudeQuota {
-    pub updated_at: i64,
-    pub windows: Vec<crate::codex::QuotaWindow>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalOutput {
-    pub id: String,
-    pub start_offset: u64,
-    pub data_base64: String,
-}
-
-impl TerminalOutput {
-    pub fn end_offset(&self) -> u64 {
-        let padding = usize::from(self.data_base64.ends_with('='))
-            + usize::from(self.data_base64.ends_with("=="));
-        self.start_offset + (self.data_base64.len() / 4 * 3).saturating_sub(padding) as u64
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalHistory {
-    pub start_offset: u64,
-    pub end_offset: u64,
-    pub data_base64: String,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct GridSize {

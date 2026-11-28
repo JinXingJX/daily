@@ -169,16 +169,15 @@ impl Render for SettingsEditor {
                             .text_size(px(13.))
                             .child(self.text.clone()),
                     )
-                    .child(
-                        div().flex().gap(px(8.)).child(save).child(
-                            ui::key("reset-config", "放弃修改")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.saving {
-                                        this.select(this.selected, cx);
-                                    }
-                                })),
-                        ),
-                    );
+                    .child(div().flex().gap(px(8.)).child(save).child(
+                        ui::key("reset-config", "放弃修改").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if !this.saving {
+                                    this.select(this.selected, cx);
+                                }
+                            },
+                        )),
+                    ));
             } else {
                 body = body.child(
                     div()

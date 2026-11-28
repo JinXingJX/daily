@@ -12,6 +12,7 @@ description = "Daily desktop backend: sessions, settings, plugins and command su
 [dependencies]
 daily-agent-core = { version = "0.1.0", path = "../daily-agent-core" }
 daily-agent-providers = { version = "0.1.0", path = "../daily-agent-providers", features = ["login"] }
+daily-app-protocol = { path = "../daily-app-protocol" }
 async-trait.workspace = true
 base64.workspace = true
 futures-util.workspace = true

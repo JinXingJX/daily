@@ -1,7 +1,12 @@
 use crate::sidecar::Sidecar;
 use crate::{theme, ui};
-use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, EventEmitter, FontWeight, SharedString, Window};
-use serde::Deserialize;
+use daily_app_protocol::project::{
+    ProjectDirectoryView as Folder, ProjectFileContentView as File,
+    ProjectGitChangesView as Changes,
+};
+use gpui::{
+    div, prelude::*, px, rgb, ClickEvent, Context, EventEmitter, FontWeight, SharedString, Window,
+};
 use serde_json::json;
 use tokio::runtime::Handle;
 
@@ -9,45 +14,6 @@ use tokio::runtime::Handle;
 pub enum ProjectViewEvent {
     AttachReference(String),
     PinFileToBoard { path: String, snippet: String },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Folder {
-    relative_path: String,
-    entries: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Entry {
-    name: String,
-    relative_path: String,
-    is_dir: bool,
-}
-
-#[derive(Deserialize)]
-struct File {
-    path: String,
-    content: String,
-    truncated: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Changes {
-    is_repo: bool,
-    branch: Option<String>,
-    files: Vec<Change>,
-    diff: String,
-    truncated: bool,
-}
-
-#[derive(Deserialize)]
-struct Change {
-    path: String,
-    status: String,
-    staged: bool,
 }
 
 enum Page {
@@ -251,11 +217,10 @@ impl Render for ProjectView {
                     .map_or(String::new(), |(parent, _)| parent.into());
                 let file_ref = file.path.clone();
                 let pin_path = file.path.clone();
-                let pin_snippet: String = file.content.lines().take(5).collect::<Vec<_>>().join("\n");
+                let pin_snippet: String =
+                    file.content.lines().take(5).collect::<Vec<_>>().join("\n");
                 let watched = self.agent_watching.as_deref().is_some_and(|hint| {
-                    file.path == hint
-                        || file.path.ends_with(hint)
-                        || hint.ends_with(&file.path)
+                    file.path == hint || file.path.ends_with(hint) || hint.ends_with(&file.path)
                 });
                 content = content
                     .child(
@@ -292,10 +257,9 @@ impl Render for ProjectView {
                                             .h(px(32.))
                                             .px(px(12.))
                                             .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(ProjectViewEvent::AttachReference(format!(
-                                                    "#{}",
-                                                    file_ref
-                                                )));
+                                                cx.emit(ProjectViewEvent::AttachReference(
+                                                    format!("#{}", file_ref),
+                                                ));
                                             })),
                                     ),
                             ),
@@ -364,11 +328,12 @@ impl Render for ProjectView {
                                     row.child(ui::status("STAGED", t.status_online))
                                 })
                         }))
-                        .child(
-                            div()
-                                .pt(px(8.))
-                                .child(code_preview(&changes.diff, changes.truncated, true, false)),
-                        );
+                        .child(div().pt(px(8.)).child(code_preview(
+                            &changes.diff,
+                            changes.truncated,
+                            true,
+                            false,
+                        )));
                     if changes.files.is_empty() {
                         content = content.child(ui::empty("工作区无变更"));
                     }
@@ -391,7 +356,12 @@ impl Render for ProjectView {
     }
 }
 
-fn code_preview(text: &str, truncated: bool, is_diff: bool, agent_watching: bool) -> impl IntoElement {
+fn code_preview(
+    text: &str,
+    truncated: bool,
+    is_diff: bool,
+    agent_watching: bool,
+) -> impl IntoElement {
     let t = ui::t();
     let mut rows = div()
         .p(px(10.))

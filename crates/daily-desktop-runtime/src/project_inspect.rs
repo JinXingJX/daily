@@ -1,7 +1,11 @@
 use crate::agent::AgentStore;
 use crate::fs_utils::read_limited_utf8;
 use crate::fs_utils::sandbox::{is_app_private_relative_path, resolve_workspace_file_path};
-use serde::{Deserialize, Serialize};
+pub use daily_app_protocol::project::{
+    ProjectDirectoryView, ProjectFileContentView, ProjectFileEntry, ProjectGitChangesView,
+    ProjectGitFileChange,
+};
+use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,93 +17,33 @@ const MAX_DIFF_BYTES: usize = 256 * 1024;
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "node_modules", "target", "dist", "out", "release"];
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectListFilesInput {
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub project_id: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub checkout_id: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub path: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectFileEntry {
-    pub name: String,
-    pub relative_path: String,
-    pub is_dir: bool,
-    pub size: u64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectDirectoryView {
-    pub root_path: String,
-    pub relative_path: String,
-    pub entries: Vec<ProjectFileEntry>,
-}
-
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectReadFileInput {
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub project_id: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub checkout_id: Option<String>,
     pub path: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectFileContentView {
-    pub path: String,
-    pub content: String,
-    pub truncated: bool,
-    pub bytes: usize,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectGitChangesInput {
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub project_id: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub checkout_id: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectGitFileChange {
-    pub path: String,
-    pub status: String,
-    pub staged: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectGitChangesView {
-    pub is_repo: bool,
-    pub root_path: String,
-    pub branch: Option<String>,
-    pub files: Vec<ProjectGitFileChange>,
-    pub diff: String,
-    pub truncated: bool,
 }
 
 fn resolve_inspect_root(

@@ -465,6 +465,7 @@ dependencies = [
  "base64 0.22.1",
  "daily-agent-core",
  "daily-agent-providers",
+ "daily-app-protocol",
  "futures-util",
  "getrandom 0.4.3",
  "portable-pty",

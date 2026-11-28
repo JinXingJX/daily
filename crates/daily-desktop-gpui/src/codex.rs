@@ -1,3 +1,4 @@
+pub use daily_app_protocol::terminal::QuotaWindow;
 use daily_app_protocol::{read_protocol_frame, FrameRead};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -36,26 +37,6 @@ pub fn executable() -> Option<PathBuf> {
         .into_iter()
         .map(|dir| dir.join(format!("codex{}", std::env::consts::EXE_SUFFIX)))
         .find(|path| path.is_file())
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuotaWindow {
-    pub used_percent: f64,
-    pub window_duration_mins: Option<u64>,
-    pub resets_at: Option<u64>,
-}
-
-impl QuotaWindow {
-    pub fn label(&self) -> String {
-        match self.window_duration_mins {
-            Some(300) => "5 小时".into(),
-            Some(10_080) => "本周".into(),
-            Some(minutes) if minutes % 60 == 0 => format!("{} 小时", minutes / 60),
-            Some(minutes) => format!("{minutes} 分钟"),
-            None => "额度".into(),
-        }
-    }
 }
 
 fn windows(body: &Value) -> Vec<QuotaWindow> {
