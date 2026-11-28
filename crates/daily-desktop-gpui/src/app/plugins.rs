@@ -15,13 +15,11 @@ impl Daily {
         let Some(client) = self.connection.clone() else {
             return;
         };
-        let Some(snapshot) = self.snapshot.as_ref() else {
-            return;
-        };
-        if self.settings_editor.is_none() {
-            let scopes = snapshot.settings.scopes.clone();
+        if let Some(editor) = &self.settings_editor {
+            editor.update(cx, |editor, cx| editor.refresh_from_host(cx));
+        } else {
             self.settings_editor = Some(cx.new(|cx| {
-                crate::settings::SettingsEditor::new(client, self.background.clone(), scopes, cx)
+                crate::settings::SettingsEditor::new(client, self.background.clone(), cx)
             }));
         }
         self.set_surface(ActiveSurface::Settings, cx);

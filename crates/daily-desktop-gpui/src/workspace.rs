@@ -409,7 +409,6 @@ pub struct Scope {
 #[derive(Deserialize)]
 pub struct Settings {
     pub effective: EffectiveSettings,
-    pub scopes: Vec<Scope>,
 }
 
 #[derive(Deserialize)]

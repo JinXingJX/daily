@@ -467,10 +467,11 @@ impl Daily {
         let selected = preferred
             .filter(|id| ids.clone().any(|candidate| candidate == *id))
             .or_else(|| ids.next());
-        let scopes = snapshot.settings.scopes.clone();
         if accept_snapshot(&mut self.snapshot, snapshot) {
-            if let Some(editor) = &self.settings_editor {
-                editor.update(cx, |editor, cx| editor.sync_scopes(scopes, cx));
+            if matches!(self.surface, ActiveSurface::Settings) {
+                if let Some(editor) = &self.settings_editor {
+                    editor.update(cx, |editor, cx| editor.refresh_from_host(cx));
+                }
             }
             if self.selected_session != selected {
                 self.select_session(selected, cx);

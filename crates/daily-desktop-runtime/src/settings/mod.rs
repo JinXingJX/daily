@@ -134,7 +134,6 @@ pub struct SettingsView {
     /// Problems found while merging scopes, shown next to the settings editor.
     pub warnings: Vec<String>,
     pub effective: EffectiveSettingsView,
-    pub scopes: Vec<SettingsScopeView>,
 }
 
 #[derive(Clone, Serialize)]
@@ -148,6 +147,9 @@ pub struct EffectiveSettingsView {
     pub harnesses: Vec<HarnessConfig>,
 }
 
+/// Raw settings file returned on demand by `get_settings_scopes` for the settings editor;
+/// deliberately omitted from [`SettingsView`] / workspace snapshots so raw files and keys
+/// are not broadcast on every state update.
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
@@ -157,7 +159,6 @@ pub struct SettingsScopeView {
     pub exists: bool,
     pub editable: bool,
     pub content: String,
-    pub document: SettingsDocument,
 }
 
 #[derive(Deserialize)]
@@ -210,7 +211,7 @@ pub struct LoadedSettings {
     pub view: SettingsView,
 }
 
-pub fn default_settings(project_root: &Path) -> Result<LoadedSettings, String> {
+pub fn default_settings(_project_root: &Path) -> Result<LoadedSettings, String> {
     let default_document = default_user_settings_document()?;
     let mut agent = AgentConfig::seeded();
     let mut model = empty_model_config();
@@ -239,41 +240,33 @@ pub fn default_settings(project_root: &Path) -> Result<LoadedSettings, String> {
             default_harness_id,
             harnesses,
         },
-        scopes: [
-            SettingsScope::User,
-            SettingsScope::Project,
-            SettingsScope::Local,
-        ]
-        .into_iter()
-        .map(|scope| {
-            Ok(SettingsScopeView {
-                scope,
-                path: scope_path(project_root, scope)?.display().to_string(),
-                exists: false,
-                editable: true,
-                content: if scope == SettingsScope::User {
-                    USER_SETTINGS_TEMPLATE.to_string()
-                } else {
-                    String::new()
-                },
-                document: if scope == SettingsScope::User {
-                    default_document.clone()
-                } else {
-                    SettingsDocument::default()
-                },
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?,
     };
 
     Ok(LoadedSettings { agent, model, view })
+}
+
+/// Loads raw user, project, and local settings files on demand for the Settings editor.
+pub fn load_settings_scopes(project_root: &Path) -> Result<Vec<SettingsScopeView>, String> {
+    seed_user_settings_if_missing(project_root)?;
+    let mut warnings = Vec::new();
+    let entries = load_scope_documents(project_root, &mut warnings)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| SettingsScopeView {
+            scope: entry.scope,
+            path: entry.path.display().to_string(),
+            exists: entry.exists,
+            editable: true,
+            content: entry.content,
+        })
+        .collect())
 }
 
 pub fn load_settings(project_root: &Path) -> Result<LoadedSettings, String> {
     seed_user_settings_if_missing(project_root)?;
     protect_credential_files(project_root);
     let mut warnings = Vec::new();
-    let mut scopes = load_scope_documents(project_root, &mut warnings)?;
+    let scopes = load_scope_documents(project_root, &mut warnings)?;
     let mut agent = AgentConfig::seeded();
     let mut model = empty_model_config();
     let mut image = ImageConfig::default();
@@ -332,17 +325,6 @@ pub fn load_settings(project_root: &Path) -> Result<LoadedSettings, String> {
             default_harness_id,
             harnesses,
         },
-        scopes: scopes
-            .drain(..)
-            .map(|entry| SettingsScopeView {
-                scope: entry.scope,
-                path: entry.path.display().to_string(),
-                exists: entry.exists,
-                editable: true,
-                content: entry.content,
-                document: entry.document,
-            })
-            .collect(),
     };
 
     Ok(LoadedSettings { agent, model, view })

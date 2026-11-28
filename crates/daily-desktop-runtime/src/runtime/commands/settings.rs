@@ -8,9 +8,10 @@ use crate::runtime::context::RuntimeContext;
 use crate::runtime::events::mutate_state;
 use crate::settings::{
     apply_probe_to_harness, delete_auth_settings, delete_harness_config, load_settings,
-    save_auth_settings, save_codex_auth_settings, save_harness_config, save_settings_file,
-    set_default_harness, update_harness_runtime_defaults, DeleteAuthSettingsInput,
-    SaveAuthSettingsInput, SaveCodexAuthSettingsInput, SaveSettingsFileInput,
+    load_settings_scopes, save_auth_settings, save_codex_auth_settings, save_harness_config,
+    save_settings_file, set_default_harness, update_harness_runtime_defaults,
+    DeleteAuthSettingsInput, SaveAuthSettingsInput, SaveCodexAuthSettingsInput,
+    SaveSettingsFileInput, SettingsScopeView,
 };
 use crate::skills::ProjectedSkillView;
 use crate::{model, settings};
@@ -208,6 +209,10 @@ pub(crate) fn start_codex_login(
             .and_then(|state| state.model_config.selected_auth_config().codex_home)
     });
     model::codex::start_codex_login(model::codex::StartCodexLoginInput { codex_home })
+}
+
+pub(crate) fn get_settings_scopes(state: &AgentStore) -> Result<Vec<SettingsScopeView>, String> {
+    load_settings_scopes(&state.project_root)
 }
 
 pub(crate) fn save_settings_file_content(
@@ -508,6 +513,67 @@ mod tests {
             reset_snap.settings.effective.default_harness_id,
             crate::harness::DEFAULT_NATIVE_HARNESS_ID
         );
+
+        let _ = std::fs::remove_dir_all(runtime.project_root());
+    }
+
+    #[test]
+    fn workspace_snapshot_redacts_api_keys_and_omits_raw_scopes_while_get_settings_scopes_loads_on_demand(
+    ) {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let _home = HomeGuard::new();
+        let runtime = crate::runtime::DailyRuntime::test_runtime();
+        let secret = "sk-super-secret-value-never-in-snapshot";
+        let local_path = runtime.project_root().join(".daily/settings.local.json");
+        std::fs::create_dir_all(local_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &local_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "auth": {
+                    "selectedAuthConfigId": "openai-local",
+                    "configs": [{
+                        "id": "openai-local",
+                        "name": "OpenAI",
+                        "providerKind": "open_ai_compatible",
+                        "baseUrl": "https://api.openai.com/v1",
+                        "codexHome": null,
+                        "models": ["gpt-4.1"],
+                        "defaultModel": "gpt-4.1",
+                        "apiKey": secret
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let snapshot = reload_settings(runtime.handle.clone(), runtime.store()).unwrap();
+        let serialized = serde_json::to_value(&snapshot).unwrap();
+        assert!(
+            serialized["settings"].get("scopes").is_none(),
+            "AppSnapshot.settings must omit raw scope files"
+        );
+        assert!(
+            !serialized.to_string().contains(secret),
+            "AppSnapshot must never expose raw apiKey secrets"
+        );
+        let auth_entry = serialized["settings"]["effective"]["model"]["authConfigs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == "openai-local")
+            .unwrap();
+        assert_eq!(auth_entry["apiKeySet"], true);
+        assert!(auth_entry.get("apiKey").is_none());
+
+        let scopes = get_settings_scopes(runtime.store()).unwrap();
+        assert_eq!(scopes.len(), 3);
+        let local_scope = scopes
+            .iter()
+            .find(|scope| scope.scope == crate::settings::SettingsScope::Local)
+            .unwrap();
+        assert!(local_scope.exists);
+        assert!(local_scope.content.contains(secret));
 
         let _ = std::fs::remove_dir_all(runtime.project_root());
     }

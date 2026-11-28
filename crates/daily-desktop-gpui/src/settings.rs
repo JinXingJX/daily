@@ -12,29 +12,57 @@ pub struct SettingsEditor {
     text: Entity<Composer>,
     scopes: Vec<Scope>,
     selected: usize,
+    loading: bool,
     saving: bool,
     status: Option<Result<(), String>>,
 }
 
 impl SettingsEditor {
-    pub fn new(
-        client: Sidecar,
-        background: Handle,
-        scopes: Vec<Scope>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(client: Sidecar, background: Handle, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| Composer::field(14, "JSON 设置", cx));
         let mut settings = Self {
             client,
             background,
             text,
-            scopes,
+            scopes: Vec::new(),
             selected: 0,
+            loading: true,
             saving: false,
             status: None,
         };
-        settings.select(0, cx);
+        settings.refresh_from_host(cx);
         settings
+    }
+
+    pub fn refresh_from_host(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let client = self.client.clone();
+        self.loading = true;
+        let request = self.background.spawn(async move {
+            client
+                .call::<Vec<Scope>>("get_settings_scopes", json!({}))
+                .await
+        });
+        cx.spawn(async move |view, cx| {
+            let result = request
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            let _ = view.update(cx, |settings, cx| {
+                settings.loading = false;
+                match result {
+                    Ok(scopes) => settings.sync_scopes(scopes, cx),
+                    Err(error) => {
+                        settings.status = Some(Err(error));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn has_unsaved_changes(&self, cx: &gpui::App) -> bool {
@@ -210,6 +238,15 @@ impl Render for SettingsEditor {
                         .child(scope.content.clone()),
                 );
             }
+        } else if self.loading {
+            body = body.child(ui::muted("正在加载设置…"));
+        } else {
+            body = body.child(
+                div().flex().gap(px(8.)).child(
+                    ui::key("reload-scopes", "重新加载")
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_from_host(cx))),
+                ),
+            );
         }
         let body = body.when_some(self.status.clone(), |body, status| match status {
             Ok(()) => body.child(ui::notice("✓", false, "设置已保存")),

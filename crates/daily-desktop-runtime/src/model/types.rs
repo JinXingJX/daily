@@ -83,6 +83,21 @@ impl ModelAuthConfig {
         self.normalized()
     }
 
+    pub fn view(&self) -> ModelAuthConfigView {
+        ModelAuthConfigView {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            provider_kind: self.provider_kind,
+            base_url: self.base_url.clone(),
+            codex_home: self.codex_home.clone(),
+            models: self.models.clone(),
+            default_model: self.default_model.clone(),
+            follow_codex: self.follow_codex,
+            api_key_set: !self.resolved_api_key().is_empty(),
+            api_key_env: self.api_key_env.clone(),
+        }
+    }
+
     pub fn normalized(mut self) -> Self {
         match self.provider_kind {
             ModelProviderKind::CodexLogin => self.normalized_codex(),
@@ -175,12 +190,30 @@ pub struct ModelConfig {
     pub max_output_tokens: u32,
 }
 
+/// Redacted snapshot view of a [`ModelAuthConfig`]: never exposes raw `api_key` secrets.
+#[derive(Clone, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct ModelAuthConfigView {
+    pub id: String,
+    pub name: String,
+    pub provider_kind: ModelProviderKind,
+    pub base_url: String,
+    pub codex_home: Option<String>,
+    pub models: Vec<String>,
+    pub default_model: String,
+    pub follow_codex: bool,
+    pub api_key_set: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+}
+
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfigView {
     pub auth_config_id: String,
-    pub auth_configs: Vec<ModelAuthConfig>,
+    pub auth_configs: Vec<ModelAuthConfigView>,
     pub provider_kind: ModelProviderKind,
     pub base_url: String,
     pub model: String,
@@ -248,7 +281,11 @@ impl ModelConfig {
     pub fn view(&self) -> ModelConfigView {
         ModelConfigView {
             auth_config_id: self.auth_config_id.clone(),
-            auth_configs: self.auth_configs.clone(),
+            auth_configs: self
+                .auth_configs
+                .iter()
+                .map(ModelAuthConfig::view)
+                .collect(),
             provider_kind: self.provider_kind,
             base_url: self.base_url.clone(),
             model: self.model.clone(),

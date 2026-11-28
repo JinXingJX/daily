@@ -10,13 +10,6 @@ use crate::runtime::commands::session::{
     continue_session_turn, plugin_rpc_result, resume_run, retry_session_turn, run_session_turn,
     stop_session_turn,
 };
-use crate::runtime::commands::settings::{
-    check_harnesses_availability_cmd, delete_auth_settings_content, delete_harness_config_content,
-    get_app_snapshot, get_codex_auth_status, harness_respond_interaction, list_projected_skills,
-    probe_harness, reload_settings, save_auth_settings_content, save_codex_auth_settings_content,
-    save_harness_config_content, save_settings_file_content, set_default_harness_content,
-    set_session_runtime_content, start_codex_login,
-};
 use crate::runtime::commands::workspace::{
     add_project, bind_session_agent, create_agent_app, create_workspace_node, delete_agent_app,
     delete_workspace_node, list_context_roots, move_workspace_node, open_session, remove_project,
@@ -24,6 +17,13 @@ use crate::runtime::commands::workspace::{
 };
 use crate::runtime::context::RuntimeContext;
 use crate::settings::{default_settings, load_settings, LoadedSettings};
+use commands::settings::{
+    check_harnesses_availability_cmd, delete_auth_settings_content, delete_harness_config_content,
+    get_app_snapshot, get_codex_auth_status, get_settings_scopes, harness_respond_interaction,
+    list_projected_skills, probe_harness, reload_settings, save_auth_settings_content,
+    save_codex_auth_settings_content, save_harness_config_content, save_settings_file_content,
+    set_default_harness_content, set_session_runtime_content, start_codex_login,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -222,6 +222,7 @@ desktop_commands! { app, state, params;
     "list_projected_skills" => list_projected_skills(state)?,
     "save_auth_settings_content" => save_auth_settings_content(app, parse_input(&params)?, state)?,
     "delete_auth_settings_content" => delete_auth_settings_content(app, parse_input(&params)?, state)?,
+    "get_settings_scopes" => get_settings_scopes(state)?,
     "save_settings_file_content" => save_settings_file_content(app, parse_input(&params)?, state)?,
     "create_workspace_node" => create_workspace_node(app, parse_input(&params)?, state)?,
     "add_project" => add_project(app, parse_input(&params)?, state)?,
