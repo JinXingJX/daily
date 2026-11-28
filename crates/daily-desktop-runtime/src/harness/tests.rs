@@ -2,9 +2,9 @@
 //! Skill Projection + CapabilityRun approval + Harness interaction permission bridging.
 
 use crate::harness::{
-    acp_harness::{probe_harness, run_acp_turn, AcpTurnPlan},
-    resolve_executable, HarnessConfig, HarnessInteractionEvent, HarnessKind, HarnessPermissionMode,
-    RespondHarnessInteractionInput, HARNESS_INTERACTION_EVENT_NAME,
+    acp_harness::{run_acp_turn, AcpTurnPlan},
+    probe_harness, resolve_executable, HarnessConfig, HarnessInteractionEvent, HarnessKind,
+    HarnessPermissionMode, RespondHarnessInteractionInput, HARNESS_INTERACTION_EVENT_NAME,
 };
 use crate::plugins::InstallLocalDevPluginInput;
 use crate::runtime::DailyRuntime;

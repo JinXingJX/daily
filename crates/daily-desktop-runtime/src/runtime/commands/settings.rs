@@ -125,7 +125,7 @@ pub(crate) async fn probe_harness(
         .find(|h| h.id == input.harness_id)
         .cloned()
         .ok_or_else(|| format!("Harness '{}' was not found.", input.harness_id))?;
-    let status = crate::harness::acp_harness::probe_harness(&app, &config).await;
+    let status = crate::harness::probe_harness(&app, &config).await;
     if let Ok(Some(loaded)) = apply_probe_to_harness(&state.project_root, &config.id, &status) {
         let _ = apply_loaded_settings(&app, state, loaded);
     }

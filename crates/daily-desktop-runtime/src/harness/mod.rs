@@ -8,8 +8,14 @@
 
 pub(crate) mod acp_client;
 pub(crate) mod acp_harness;
+mod permissions;
+pub(crate) mod probe;
+mod prompt;
+mod quirks;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use probe::probe_harness;
 
 use crate::runtime::context::RuntimeContext;
 use serde::{Deserialize, Serialize};
@@ -344,6 +350,30 @@ pub struct HarnessStatusView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<String>,
+}
+
+impl HarnessStatusView {
+    /// Seeds a baseline status view from `config` before live probing populates availability,
+    /// auth, and model catalog fields.
+    pub(crate) fn from_config(config: &HarnessConfig) -> Self {
+        Self {
+            id: config.id.clone(),
+            kind: config.kind,
+            available: false,
+            authenticated: false,
+            binary_path: None,
+            version: None,
+            agent_name: None,
+            models: config.models.clone(),
+            default_model: (!config.default_model.is_empty()).then(|| config.default_model.clone()),
+            thought_levels: config.thought_levels.clone(),
+            default_thought_level: config.default_thought_level.clone(),
+            supports_mcp_acp: false,
+            supports_mcp_http: false,
+            auth_url: None,
+            error: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

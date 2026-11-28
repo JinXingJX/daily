@@ -1,19 +1,26 @@
 //! External ACP Agent Harness driver (`AntigravityAcp`, `ClaudeAcp`, `CodexAcp`, `CustomAcp`).
 //!
-//! Handles live probing and turn-scoped connections to new or resumed ACP sessions,
-//! MCP server injection (`acp`, `http`, or `--mcp-stdio`), Skill projection, streaming
-//! `session/update` events into Daily's `AgentEvent` / `TurnDelta`, and permission bridging.
+//! Handles turn-scoped connections to new or resumed ACP sessions, MCP server injection
+//! (`acp`, `http`, or `--mcp-stdio`), Skill projection, and streaming `session/update` events
+//! into Daily's `AgentEvent` / `TurnDelta`. Probing, permissions, prompt assembly, and
+//! harness-specific quirks live in sibling submodules.
 
-use crate::agent::types::{AcpSessionStart, ChatHistorySummary, DialogueMessage, MessageRole};
+use super::permissions::{cancelled_permission, handle_permission_request};
+use super::prompt::{
+    build_acp_prompt_text, extract_content_text, extract_prompt_result_text,
+    extract_tool_update_content, previous_dialogue, resolve_thought_level_for_server,
+};
+use super::quirks::{
+    classify_init_error, is_failed_precondition_output, missing_binary_hint, pick_auth_method,
+    preferred_protocol_version, session_args,
+};
+use crate::agent::types::{AcpSessionStart, ChatHistorySummary, DialogueMessage};
 use crate::agent::{AgentEvent, DriveTurnResult, TurnCheckpoint};
 use crate::capabilities::ObjectRef;
 use crate::harness::acp_client::{
     parse_session_models, AcpClient, AcpIncomingRequest, AcpNotification,
 };
-use crate::harness::{
-    resolve_executable, HarnessConfig, HarnessInteractionEvent, HarnessInteractionOption,
-    HarnessKind, HarnessPermissionMode, HarnessStatusView,
-};
+use crate::harness::{resolve_executable, HarnessConfig, HarnessKind, HarnessPermissionMode};
 use crate::mcp::{McpRegistration, McpTurnScope};
 use crate::model::{ModelInlineImage, ModelProviderKind};
 use crate::runtime::context::RuntimeContext;
@@ -24,8 +31,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(15);
-const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
-const SESSION_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const SESSION_TIMEOUT: Duration = Duration::from_secs(20);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60 * 30);
@@ -51,13 +58,13 @@ pub(crate) struct AcpTurnPlan {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum AcpProtocol {
+pub(super) enum AcpProtocol {
     V1,
     V2,
 }
 
 impl AcpProtocol {
-    fn mcp_capability(self, result: &Value, name: &str) -> bool {
+    pub(super) fn mcp_capability(self, result: &Value, name: &str) -> bool {
         let transport = match self {
             Self::V1 => &result["agentCapabilities"]["mcpCapabilities"][name],
             Self::V2 => &result["capabilities"]["session"]["mcp"][name],
@@ -68,7 +75,7 @@ impl AcpProtocol {
         }
     }
 
-    fn auth_method(self) -> &'static str {
+    pub(super) fn auth_method(self) -> &'static str {
         match self {
             Self::V1 => "authenticate",
             Self::V2 => "auth/login",
@@ -76,8 +83,8 @@ impl AcpProtocol {
     }
 }
 
-struct AcpMcpBridge {
-    registration: Option<McpRegistration>,
+pub(super) struct AcpMcpBridge {
+    pub(super) registration: Option<McpRegistration>,
     via_acp: bool,
     connections: HashSet<String>,
 }
@@ -100,242 +107,6 @@ struct AcpSession {
 impl Drop for AcpSession {
     fn drop(&mut self) {
         self.client.shutdown();
-    }
-}
-
-/// Probes an Agent Harness: checks executable availability, negotiates ACP `initialize`,
-/// performs authentication handshake if advertised, and discovers live models + thought levels.
-pub(crate) async fn probe_harness(
-    app: &RuntimeContext,
-    config: &HarnessConfig,
-) -> HarnessStatusView {
-    if !config.kind.is_acp() {
-        let (models, default_model) = app
-            .store
-            .state
-            .lock()
-            .ok()
-            .map(|state| {
-                let auth = state.model_config.selected_auth_config();
-                (auth.models, Some(auth.default_model))
-            })
-            .unwrap_or_default();
-        return HarnessStatusView {
-            id: config.id.clone(),
-            kind: config.kind,
-            available: true,
-            authenticated: true,
-            binary_path: None,
-            version: Some(env!("CARGO_PKG_VERSION").into()),
-            agent_name: Some("Daily Native".into()),
-            models,
-            default_model,
-            thought_levels: Vec::new(),
-            default_thought_level: None,
-            supports_mcp_acp: false,
-            supports_mcp_http: false,
-            auth_url: None,
-            error: None,
-        };
-    }
-
-    let Some(binary) = resolve_executable(&config.command) else {
-        return HarnessStatusView {
-            id: config.id.clone(),
-            kind: config.kind,
-            available: false,
-            authenticated: false,
-            binary_path: None,
-            version: None,
-            agent_name: None,
-            models: config.models.clone(),
-            default_model: (!config.default_model.is_empty()).then(|| config.default_model.clone()),
-            thought_levels: config.thought_levels.clone(),
-            default_thought_level: config.default_thought_level.clone(),
-            supports_mcp_acp: false,
-            supports_mcp_http: false,
-            auth_url: None,
-            error: Some(missing_binary_hint(config)),
-        };
-    };
-
-    let binary_path = Some(binary.display().to_string());
-    let cwd = app.store.project_root.clone();
-
-    let (client, mut _incoming_rx, mut _notif_rx) =
-        match AcpClient::spawn(&binary, &config.args, &cwd, &config.env) {
-            Ok(spawned) => spawned,
-            Err(error) => {
-                return HarnessStatusView {
-                    id: config.id.clone(),
-                    kind: config.kind,
-                    available: false,
-                    authenticated: false,
-                    binary_path,
-                    version: None,
-                    agent_name: None,
-                    models: config.models.clone(),
-                    default_model: (!config.default_model.is_empty())
-                        .then(|| config.default_model.clone()),
-                    thought_levels: config.thought_levels.clone(),
-                    default_thought_level: config.default_thought_level.clone(),
-                    supports_mcp_acp: false,
-                    supports_mcp_http: false,
-                    auth_url: None,
-                    error: Some(error),
-                };
-            }
-        };
-
-    let (protocol, init_result) = match initialize(&client, config.kind).await {
-        Ok(res) => res,
-        Err(error) => {
-            let diag = client.diagnostics_summary();
-            let auth_url = client.extract_auth_url();
-            client.shutdown();
-            return HarnessStatusView {
-                id: config.id.clone(),
-                kind: config.kind,
-                available: false,
-                authenticated: false,
-                binary_path,
-                version: None,
-                agent_name: None,
-                models: config.models.clone(),
-                default_model: (!config.default_model.is_empty())
-                    .then(|| config.default_model.clone()),
-                thought_levels: config.thought_levels.clone(),
-                default_thought_level: config.default_thought_level.clone(),
-                supports_mcp_acp: false,
-                supports_mcp_http: false,
-                auth_url,
-                error: Some(classify_init_error(config.kind, &error, &diag)),
-            };
-        }
-    };
-
-    let info = match protocol {
-        AcpProtocol::V1 => &init_result["agentInfo"],
-        AcpProtocol::V2 => &init_result["info"],
-    };
-    let agent_name = info
-        .get("title")
-        .or_else(|| info.get("name"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let version = info["version"].as_str().map(str::to_string);
-    let supports_mcp_acp = protocol.mcp_capability(&init_result, "acp");
-    let supports_mcp_http = protocol.mcp_capability(&init_result, "http");
-
-    // Optional ACP authentication handshake (e.g. Antigravity oauth-personal).
-    let mut authenticated = true;
-    let mut auth_error: Option<String> = None;
-    if let Some(method_id) = pick_auth_method(protocol, config.kind, &init_result) {
-        if let Err(error) = client
-            .request(
-                protocol.auth_method(),
-                json!({ "methodId": method_id }),
-                AUTH_TIMEOUT,
-            )
-            .await
-        {
-            authenticated = false;
-            auth_error = Some(error);
-        }
-    }
-
-    if !authenticated {
-        let auth_url = client.extract_auth_url();
-        client.shutdown();
-        return HarnessStatusView {
-            id: config.id.clone(),
-            kind: config.kind,
-            available: true,
-            authenticated: false,
-            binary_path,
-            version,
-            agent_name,
-            models: config.models.clone(),
-            default_model: (!config.default_model.is_empty()).then(|| config.default_model.clone()),
-            thought_levels: config.thought_levels.clone(),
-            default_thought_level: config.default_thought_level.clone(),
-            supports_mcp_acp,
-            supports_mcp_http,
-            auth_url,
-            error: auth_error,
-        };
-    }
-
-    let session_result = client
-        .request(
-            "session/new",
-            json!({
-                "cwd": cwd.display().to_string(),
-                "mcpServers": []
-            }),
-            SESSION_TIMEOUT,
-        )
-        .await;
-
-    let auth_url = client.extract_auth_url();
-    client.shutdown();
-
-    match session_result {
-        Ok(res) => {
-            let catalog = parse_session_models(&res);
-            HarnessStatusView {
-                id: config.id.clone(),
-                kind: config.kind,
-                available: true,
-                authenticated: true,
-                binary_path,
-                version,
-                agent_name,
-                models: if catalog.models.is_empty() {
-                    config.models.clone()
-                } else {
-                    catalog.models
-                },
-                default_model: catalog.default_model.or_else(|| {
-                    (!config.default_model.is_empty()).then(|| config.default_model.clone())
-                }),
-                thought_levels: if catalog.thought_levels.is_empty() {
-                    config.thought_levels.clone()
-                } else {
-                    catalog.thought_levels
-                },
-                default_thought_level: catalog
-                    .default_thought_level
-                    .or_else(|| config.default_thought_level.clone()),
-                supports_mcp_acp,
-                supports_mcp_http,
-                auth_url,
-                error: None,
-            }
-        }
-        Err(error) => {
-            let looks_unauth = error.to_ascii_lowercase().contains("auth")
-                || error.to_ascii_lowercase().contains("login")
-                || auth_url.is_some();
-            HarnessStatusView {
-                id: config.id.clone(),
-                kind: config.kind,
-                available: true,
-                authenticated: !looks_unauth,
-                binary_path,
-                version,
-                agent_name,
-                models: config.models.clone(),
-                default_model: (!config.default_model.is_empty())
-                    .then(|| config.default_model.clone()),
-                thought_levels: config.thought_levels.clone(),
-                default_thought_level: config.default_thought_level.clone(),
-                supports_mcp_acp,
-                supports_mcp_http,
-                auth_url,
-                error: Some(error),
-            }
-        }
     }
 }
 
@@ -569,7 +340,6 @@ where
                     active.bridge.handle_request(app, &client, request);
                 }
             }
-
         }
         if accepted {
             if let Some(outcome) = updates.outcome.take() {
@@ -609,11 +379,7 @@ where
     } else {
         final_text
     };
-    if plan.harness.kind == HarnessKind::AntigravityAcp
-        && final_text
-            .trim()
-            .starts_with("⚠ FAILED_PRECONDITION (code ")
-    {
+    if is_failed_precondition_output(plan.harness.kind, &final_text) {
         return Err(final_text.trim().to_owned());
     }
     if outcome["background"].as_array().is_none_or(Vec::is_empty) {
@@ -640,7 +406,6 @@ async fn apply_requested_configuration(
     active: &mut AcpSession,
     plan: &AcpTurnPlan,
 ) -> Result<(), String> {
-    // 3. Apply requested model & thought level if supported.
     let requested_model = if !plan.model.trim().is_empty() {
         plan.model.trim().to_string()
     } else {
@@ -730,14 +495,7 @@ async fn open_acp_session(
 ) -> Result<(AcpSession, AcpSessionStart), String> {
     let binary = resolve_executable(&plan.harness.command)
         .ok_or_else(|| missing_binary_hint(&plan.harness))?;
-    let mut args = plan.harness.args.clone();
-    if plan.harness.kind == HarnessKind::AntigravityAcp
-        && plan.harness.expose_mcp
-        && !args.iter().any(|arg| arg == "--process-per-session")
-        && (plan.router || plan.worker)
-    {
-        args.push("--process-per-session".into());
-    }
+    let args = session_args(&plan.harness, plan.router || plan.worker);
     let (client, mut incoming_rx, mut notif_rx) =
         AcpClient::spawn(&binary, &args, &plan.workspace_root, &plan.harness.env)?;
     let (protocol, init_result) =
@@ -1189,166 +947,11 @@ impl AcpMcpBridge {
     }
 }
 
-fn cancelled_permission() -> Value {
-    json!({"outcome": {"outcome": "cancelled"}})
-}
-
-fn handle_permission_request(
-    app: &RuntimeContext,
-    plan: &AcpTurnPlan,
+pub(super) async fn initialize(
     client: &AcpClient,
-    bridge: &AcpMcpBridge,
-    req: AcpIncomingRequest,
-) {
-    let tool_call = req
-        .params
-        .get("toolCall")
-        .or_else(|| req.params.pointer("/subject/toolCall"))
-        .unwrap_or(&Value::Null);
-    let title = req
-        .params
-        .get("title")
-        .or_else(|| tool_call.get("title"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Tool permission request")
-        .to_string();
-    let kind = tool_call
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let raw_input = tool_call
-        .get("rawInput")
-        .or_else(|| req.params.get("subject"))
-        .cloned();
-
-    let options: Vec<HarnessInteractionOption> = req
-        .params
-        .get("options")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|opt| {
-                    let option_id = opt.get("optionId").and_then(Value::as_str)?.to_string();
-                    let name = opt
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&option_id)
-                        .to_string();
-                    let kind = opt
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    Some(HarnessInteractionOption {
-                        option_id,
-                        name,
-                        kind,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let is_daily_mcp_tool = bridge.registration.as_ref().is_some_and(|registration| {
-        let meta = &tool_call["_meta"];
-        let raw = &tool_call["rawInput"];
-        let declared_name = if meta["mcpServer"] == "daily" {
-            meta["mcpTool"].as_str()
-        } else if raw["ServerName"] == "daily" {
-            raw["ToolName"].as_str()
-        } else if plan.harness.kind == HarnessKind::AntigravityAcp {
-            // agy reports MCP permission requests by server-prefixed tool title.
-            tool_call["title"]
-                .as_str()
-                .and_then(|title| title.strip_prefix("Run mcp_daily_"))
-                .map(|name| name.trim_end_matches('?'))
-        } else {
-            None
-        };
-        !matches!(kind.as_str(), "execute" | "terminal" | "command")
-            && raw["CommandLine"].is_null()
-            && req.params["subject"]["type"] != "command"
-            && declared_name.is_some_and(|name| {
-                crate::mcp::build_tool_list(app, &registration.scope)
-                    .iter()
-                    .any(|tool| tool["name"] == name)
-            })
-    });
-
-    let auto_approve = is_daily_mcp_tool
-        || matches!(
-            plan.permission_mode,
-            HarnessPermissionMode::Auto | HarnessPermissionMode::FullAccess
-        )
-        || (plan.permission_mode == HarnessPermissionMode::AutoAcceptEdits
-            && matches!(kind.as_str(), "edit" | "write" | "read" | "search"));
-
-    if auto_approve {
-        if let Some(allow) = options.iter().find(|opt| opt.kind == "allow_once") {
-            let _ = client.send_response(
-                req.id,
-                json!({
-                    "outcome": {
-                        "outcome": "selected",
-                        "optionId": allow.option_id
-                    }
-                }),
-            );
-            return;
-        }
-    }
-
-    // Supervised mode: surface permission prompt in Daily chat UI via `harness://interaction`.
-    let Ok((event_payload, rx)) =
-        app.store
-            .harnesses
-            .register_interaction(HarnessInteractionEvent {
-                request_id: String::new(),
-                session_id: plan.session_id,
-                turn_id: plan.turn_id,
-                harness_id: plan.harness.id.clone(),
-                title,
-                tool_name: (!kind.is_empty()).then_some(kind),
-                raw_input,
-                options,
-                resolved: false,
-            })
-    else {
-        let _ = client.send_response(req.id, json!({ "outcome": { "outcome": "cancelled" } }));
-        return;
-    };
-
-    crate::runtime::events::emit_interaction(app, event_payload);
-
-    let client = client.clone();
-    let req_id = req.id;
-    tokio::spawn(async move {
-        let decision = rx.await.ok().flatten();
-        let outcome = match decision {
-            Some(option_id) => json!({
-                "outcome": {
-                    "outcome": "selected",
-                    "optionId": option_id
-                }
-            }),
-            None => json!({
-                "outcome": { "outcome": "cancelled" }
-            }),
-        };
-        let _ = client.send_response(req_id, outcome);
-    });
-}
-
-async fn initialize(client: &AcpClient, kind: HarnessKind) -> Result<(AcpProtocol, Value), String> {
-    // Antigravity's documented ACP endpoint uses the v1 prompt lifecycle.
-    let requested = if kind == HarnessKind::AntigravityAcp {
-        1
-    } else {
-        2
-    };
+    kind: HarnessKind,
+) -> Result<(AcpProtocol, Value), String> {
+    let requested = preferred_protocol_version(kind);
     let info = json!({"name": "daily", "title": "Daily", "version": env!("CARGO_PKG_VERSION")});
     let params = if requested == 1 {
         json!({"protocolVersion": 1, "clientInfo": info, "clientCapabilities": {}})
@@ -1361,225 +964,4 @@ async fn initialize(client: &AcpClient, kind: HarnessKind) -> Result<(AcpProtoco
         Some(2) if requested == 2 => Ok((AcpProtocol::V2, result)),
         _ => Err("The ACP Agent selected an unsupported protocol version.".into()),
     }
-}
-
-fn pick_auth_method(
-    protocol: AcpProtocol,
-    kind: HarnessKind,
-    init_result: &Value,
-) -> Option<String> {
-    if kind != HarnessKind::AntigravityAcp {
-        return None;
-    }
-    let field = match protocol {
-        AcpProtocol::V1 => "id",
-        AcpProtocol::V2 => "methodId",
-    };
-    init_result["authMethods"]
-        .as_array()?
-        .iter()
-        .any(|method| method[field] == "oauth-personal")
-        .then(|| "oauth-personal".into())
-}
-
-fn missing_binary_hint(config: &HarnessConfig) -> String {
-    match config.kind {
-        HarnessKind::AntigravityAcp => format!(
-            "Executable '{}' was not found. Install Antigravity CLI (agy >= 1.5.0) or configure the full binary path.",
-            config.command
-        ),
-        HarnessKind::ClaudeAcp => format!(
-            "Executable '{}' was not found. Install claude-agent-acp (e.g. npm i -g @zed-industries/claude-agent-acp) or set a custom command path.",
-            config.command
-        ),
-        HarnessKind::CodexAcp => format!(
-            "Executable '{}' was not found. Install codex-acp or set a custom command path.",
-            config.command
-        ),
-        HarnessKind::CustomAcp => format!(
-            "ACP executable '{}' was not found on PATH.",
-            config.command
-        ),
-        HarnessKind::DailyNative => "Daily Native harness does not use an external binary.".into(),
-    }
-}
-
-fn classify_init_error(kind: HarnessKind, error: &str, diag: &str) -> String {
-    let combined = format!("{error} {diag}").to_ascii_lowercase();
-    if kind == HarnessKind::AntigravityAcp
-        && (combined.contains("unknown command")
-            || combined.contains("unrecognized subcommand")
-            || combined.contains("usage: agy")
-            || combined.contains("unknown option"))
-    {
-        return "Your installed `agy` CLI does not support `agy acp` yet (requires agy >= 1.5.0). Update Antigravity CLI or point this harness to an ACP-capable binary.".into();
-    }
-    if diag.is_empty() || error.contains(diag) {
-        error.to_string()
-    } else {
-        format!("{error} ({diag})")
-    }
-}
-
-fn previous_dialogue(plan: &AcpTurnPlan) -> impl Iterator<Item = &DialogueMessage> {
-    plan.dialogue.iter().rev().filter(|message| {
-        message.turn_id != Some(plan.turn_id)
-            && !(message.turn_id.is_none() && message.content == crate::state::INTRO_MESSAGE)
-            && plan
-                .history_summary
-                .as_ref()
-                .is_none_or(|summary| message.id > summary.through_message_id)
-    })
-}
-
-fn build_acp_prompt_text(
-    plan: &AcpTurnPlan,
-    is_new_session: bool,
-    skills_bundle: Option<&crate::skills::ProjectedSkillsBundle>,
-) -> String {
-    let mut preamble = Vec::new();
-    if is_new_session {
-        preamble.push(format!(
-            "Workspace directory: {}",
-            plan.workspace_root.display()
-        ));
-        if !plan.system_prompt.trim().is_empty() {
-            preamble.push(format!(
-                "Agent instructions:\n{}",
-                plan.system_prompt.trim()
-            ));
-        }
-        if let Some(summary) = &plan.history_summary {
-            preamble.push(format!(
-                "Earlier conversation summary:\n{}",
-                summary.content
-            ));
-        }
-        let mut history: Vec<_> = previous_dialogue(plan)
-            .take(12)
-            .map(|message| {
-                let role = match message.role {
-                    MessageRole::User => "User",
-                    MessageRole::Assistant => "Assistant",
-                };
-                format!(
-                    "{role}: {}",
-                    message.content.chars().take(2000).collect::<String>()
-                )
-            })
-            .collect();
-        if !history.is_empty() {
-            history.reverse();
-            preamble.push(format!("Recent conversation:\n{}", history.join("\n\n")));
-        }
-        if plan.harness.expose_mcp {
-            preamble.push(
-                "Daily plugins are exposed via the connected `daily` MCP server (tools prefixed with `daily__`). Prefer Daily MCP tools for workspace plugin operations (notes, journals, novels, timelines, dramas) and check `daily__get_context` when needed."
-                    .into(),
-            );
-        }
-        if let Some(bundle) = skills_bundle {
-            if !bundle.skills.is_empty() {
-                let names = bundle
-                    .skills
-                    .iter()
-                    .take(20)
-                    .map(|s| format!("- {} ({})", s.name, s.path))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                preamble.push(format!(
-                    "Projected Daily skills directory: {}\nAvailable Daily skills:\n{}",
-                    bundle.root_dir.display(),
-                    names
-                ));
-            }
-        }
-    }
-    if let Some(target) = &plan.active_object {
-        preamble.push(format!(
-            "Current Daily plugin object for follow-ups: {}",
-            json!(target)
-        ));
-    }
-    if let Some(template) = &plan.requested_template {
-        preamble.push(format!(
-            "Requested prompt template ({}):\n{}",
-            template["id"].as_str().unwrap_or(""),
-            template["body"].as_str().unwrap_or_default()
-        ));
-    }
-
-    if preamble.is_empty() {
-        plan.prompt.clone()
-    } else {
-        format!(
-            "<daily_workspace_context>\n{}\n</daily_workspace_context>\n\n{}",
-            preamble.join("\n\n"),
-            plan.prompt
-        )
-    }
-}
-
-fn extract_content_text(content: Option<&Value>) -> Option<String> {
-    let content = content?;
-    if let Some(text) = content.get("text").and_then(Value::as_str) {
-        return Some(text.to_string());
-    }
-    if let Some(arr) = content.as_array() {
-        let mut out = String::new();
-        for block in arr {
-            if let Some(t) = block.get("text").and_then(Value::as_str) {
-                out.push_str(t);
-            }
-        }
-        if !out.is_empty() {
-            return Some(out);
-        }
-    }
-    None
-}
-
-fn extract_tool_update_content(content: Option<&Value>) -> Option<String> {
-    let arr = content?.as_array()?;
-    let mut parts = Vec::new();
-    for item in arr {
-        if let Some(t) = item.pointer("/content/text").and_then(Value::as_str) {
-            parts.push(t.to_string());
-        } else if let Some(t) = item.get("text").and_then(Value::as_str) {
-            parts.push(t.to_string());
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("\n"))
-}
-
-fn extract_prompt_result_text(result: &Value) -> Option<String> {
-    if let Some(text) = result.get("text").and_then(Value::as_str) {
-        return Some(text.to_string());
-    }
-    extract_content_text(result.get("content"))
-}
-
-fn resolve_thought_level_for_server(requested: &str, available: &[String]) -> String {
-    if available.is_empty() || available.iter().any(|item| item == requested) {
-        return requested.to_string();
-    }
-    let normalized = requested.trim().to_ascii_lowercase();
-    let aliases: &[&str] = match normalized.as_str() {
-        "extra_high" | "extra-high" | "xhigh" | "max" => {
-            &["extra_high", "extra-high", "xhigh", "max", "ultra", "high"]
-        }
-        "high" => &["high", "medium"],
-        "medium" => &["medium", "med", "default"],
-        "low" => &["low", "minimal", "min"],
-        _ => &[],
-    };
-    for alias in aliases {
-        if let Some(found) = available
-            .iter()
-            .find(|item| item.eq_ignore_ascii_case(alias))
-        {
-            return found.clone();
-        }
-    }
-    requested.to_string()
 }

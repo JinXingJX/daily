@@ -2,7 +2,24 @@ use super::sdk::{AgentAsyncToolPending, AgentTool, AgentToolExecution, AgentTool
 use super::AgentAppConfig;
 use crate::runtime::context::RuntimeContext;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
+
+pub(crate) const DAILY_ASK_USER_TOOL_NAME: &str = "daily__ask_user";
+pub(crate) const DAILY_ASK_USER_DESCRIPTION: &str =
+    "Pause the Worker until the user answers one question.";
+pub(crate) const DAILY_LIST_SKILLS_TOOL_NAME: &str = "daily__list_skills";
+pub(crate) const DAILY_LIST_SKILLS_DESCRIPTION: &str =
+    "List skill IDs, names and descriptions bound to this agent.";
+pub(crate) const DAILY_GET_SKILL_TOOL_NAME: &str = "daily__get_skill";
+pub(crate) const DAILY_GET_SKILL_DESCRIPTION: &str = "Read a skill by its exact catalog ID.";
+
+pub(crate) fn list_skills_schema() -> Value {
+    json!({"type":"object","properties":{},"additionalProperties":false})
+}
+
+pub(crate) fn get_skill_schema() -> Value {
+    json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false})
+}
 
 pub(crate) const ROUTER_PROMPT: &str = concat!(
     "You are Daily's workspace Router. Answer general questions directly. ",
@@ -108,9 +125,9 @@ impl<'a> AgentSpec<'a> {
             let store = app.state();
             tools.push(
                 AgentTool::new_with_execution(
-                    "daily__ask_user",
+                    DAILY_ASK_USER_TOOL_NAME,
                     "Ask the user",
-                    "Pause the Worker until the user answers one question.",
+                    DAILY_ASK_USER_DESCRIPTION,
                     crate::workers::question_schema(),
                     move |call| {
                         let call_id = call
@@ -141,10 +158,10 @@ impl<'a> AgentSpec<'a> {
             let ids = self.plugin_ids.clone();
             tools.push(
                 AgentTool::blocking(
-                    "daily__list_skills",
+                    DAILY_LIST_SKILLS_TOOL_NAME,
                     "List skills",
-                    "List the skills bound to this agent.",
-                    json!({"type":"object","properties":{},"additionalProperties":false}),
+                    DAILY_LIST_SKILLS_DESCRIPTION,
+                    list_skills_schema(),
                     move |_, _| {
                         Ok(AgentToolExecution::Completed(AgentToolResult::new(
                             crate::skills::catalog(&store, &ids)?.to_string(),
@@ -155,16 +172,23 @@ impl<'a> AgentSpec<'a> {
             );
             let store = app.state();
             let ids = self.plugin_ids.clone();
-            tools.push(AgentTool::blocking(
-                "daily__get_skill", "Read skill", "Read a skill by its exact catalog ID.",
-                json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
-                move |call, _| {
-                    let id = call.input["id"].as_str().ok_or("Select a skill from the catalog.")?;
-                    Ok(AgentToolExecution::Completed(AgentToolResult::new(
-                        crate::skills::get(&store, &ids, id)?.to_string(),
-                    )))
-                },
-            ).parent_only());
+            tools.push(
+                AgentTool::blocking(
+                    DAILY_GET_SKILL_TOOL_NAME,
+                    "Read skill",
+                    DAILY_GET_SKILL_DESCRIPTION,
+                    get_skill_schema(),
+                    move |call, _| {
+                        let id = call.input["id"]
+                            .as_str()
+                            .ok_or("Select a skill from the catalog.")?;
+                        Ok(AgentToolExecution::Completed(AgentToolResult::new(
+                            crate::skills::get(&store, &ids, id)?.to_string(),
+                        )))
+                    },
+                )
+                .parent_only(),
+            );
         }
         tools
     }

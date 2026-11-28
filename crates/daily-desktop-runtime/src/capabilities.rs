@@ -14,6 +14,26 @@ use std::time::Duration;
 const TASK_KIND: &str = "daily.capability";
 static NEXT_MCP_CALL_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Execution origin of a persisted capability call, decoded from its durable ID format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallOrigin {
+    Native,
+    McpInteractive,
+    McpWorker,
+}
+
+impl CallOrigin {
+    fn from_call_id(id: &str) -> Self {
+        if id.starts_with("mcp-worker-") {
+            Self::McpWorker
+        } else if id.starts_with("mcp-") {
+            Self::McpInteractive
+        } else {
+            Self::Native
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CapabilityToolSpec {
     pub(crate) plugin_id: String,
@@ -622,13 +642,15 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
             Ok(Value::Null)
         })
     };
-    let out = if id.starts_with("mcp-worker-") {
-        if !worker_call_is_active(&app.store, session, turn)? {
-            return Err(inactive());
+    let out = match CallOrigin::from_call_id(id) {
+        CallOrigin::McpWorker => {
+            if !worker_call_is_active(&app.store, session, turn)? {
+                return Err(inactive());
+            }
+            apply_decision()?
         }
-        apply_decision()?
-    } else if id.starts_with("mcp-") {
-        app.store
+        CallOrigin::McpInteractive => app
+            .store
             .mcp
             .admit_turn(session as u64, turn as u64, || {
                 if !is_turn_running(&app.store, session as u64, turn as u64) {
@@ -636,11 +658,14 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
                 }
                 apply_decision()
             })
-            .ok_or_else(inactive)??
-    } else if awaiting(&app.store, session as u64, turn as u64, id) {
-        apply_decision()?
-    } else {
-        return Err(inactive());
+            .ok_or_else(inactive)??,
+        CallOrigin::Native => {
+            if awaiting(&app.store, session as u64, turn as u64, id) {
+                apply_decision()?
+            } else {
+                return Err(inactive());
+            }
+        }
     };
     let _ = app.emit("capabilities://changed", json!({"sessionId": session}));
     Ok(out)
@@ -763,7 +788,7 @@ pub(crate) async fn await_mcp_call_result(
         tokio::pin!(task_notified);
         task_notified.as_mut().enable();
         if *closed.borrow() || *cancelled.borrow() {
-            if !call_id.starts_with("mcp-worker-") {
+            if CallOrigin::from_call_id(call_id) != CallOrigin::McpWorker {
                 cancel_mcp_call(app, session_id, call_id)?;
             }
             return Err("Tool call cancelled.".into());
@@ -954,7 +979,7 @@ pub(crate) fn deliver(app: &RuntimeContext) -> Result<(), String> {
             }
             continue;
         }
-        if id.starts_with("mcp-worker-")
+        if CallOrigin::from_call_id(&id) == CallOrigin::McpWorker
             && app
                 .store
                 .turn_tasks
