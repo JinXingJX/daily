@@ -29,7 +29,6 @@ my-plugin/
   "version": "0.1.0",
   "author": "Local Dev",
   "entry": "dist/plugin.js",
-  "devEntry": "src/main.tsx",
   "activation": "onView",
   "contributes": {
     "views": [
@@ -48,21 +47,19 @@ my-plugin/
 | `identifier` | 1–128 ASCII letters, digits, `.`, `_` or `-`. Must not clash with a built-in or marketplace id. |
 | `entry` | ES module with a default plugin definition, relative to `.daily-plugin/`. |
 | `activation` | `onView` (default) loads on first open; `startup` also runs without an open view. Return cleanup from `activate` to stop timers and task handlers. |
-| `devEntry` | Module path on your dev server, used when the plugin was installed with a dev URL. |
 | `views[].icon` | A [lucide](https://lucide.dev/icons) icon name. |
 | `renderers` | Inline renderers the agent can target from a reply (see below). |
-| `agentTools` | Tool hints shown to agents that mount the plugin. |
-| `eventViewParsers` | Custom renderers for agent event views, matched by event kind, tool id, and status. |
+| `tools` | Structured plugin capabilities exposed to Native and ACP Workers. |
+| `skills` | Relative paths to `SKILL.md` guides projected into Workers and ACP harnesses. |
+| `prompts` | Reusable prompt templates contributed by the plugin. |
 
-At most 20 views per plugin. Legacy per-view `runtime`, `location`, and `entry` fields are rejected. Existing iframe plugins must migrate to the module contract.
+At most 20 views per plugin. Legacy per-view `runtime`, `location`, and `entry` fields are rejected. Legacy top-level Electron fields (`devEntry`, `eventViewParsers`, `agentTools`, `hooks`, `themes`) are ignored on load.
 
 ## Install and develop
 
-1. Run your dev server (for example Vite on `http://127.0.0.1:5174`).
+1. Build your plugin package locally.
 2. In Daily, open **Settings → Plugins → Install local plugin**.
-3. Enter the **absolute** path to the plugin folder or its `plugin.json`, and optionally the dev URL. Dev URLs must point at `localhost`, `127.0.0.1`, or `[::1]`.
-
-With a dev URL Daily imports `<devUrl>/<devEntry>` after installing the Vite React refresh preamble. Built plugins load from a `daily-plugin:` folder origin; relative chunks and assets work normally. Build ES modules (`formats: ["es"]`), bundle dependencies, and return a default `definePlugin` definition. The host displays import and mount failures with a retry button.
+3. Enter the **absolute** path to the plugin folder or its `.daily-plugin/plugin.json`. Relative paths are rejected so cloned repositories cannot register unreviewed local plugins.
 
 Views mount on first use and stay mounted while hidden. Use `view.onVisibilityChange` to pause UI polling and animations, `view.onThemeChange` for imperative theme updates, and the live `view.visible`/`view.theme` values. Styles added through `view.addStyles(css)` are shared as constructed stylesheets. Use `:host([data-daily-theme="dark"])`, `cqw`/`cqh`, and `@container daily-view` for theme and view-relative layout. Scope keyboard listeners to the supplied container. Async mounts can stop when `view.signal` is aborted and must return their cleanup.
 
@@ -99,16 +96,16 @@ Rejected calls throw an `Error` with a `code` matching the host's error codes (`
 | `storage` | `get`, `set`, `remove`, `list`, `compareAndSet(key, expected, value)`, `compareAndRemove(key, expected)` — small JSON values per plugin; compare-and-swap is atomic across views |
 | `files` | `readText`, `readOptionalText`, `writeText`, `readBase64`, `writeBase64`, `remove`, `list(path?)`, `ensureDir` — a private folder at `.daily/plugin-files/<plugin>/` |
 | `workspace` | `readText`, `writeText`, `list`, `ensureDir`, `removeFile`, `copyFromPluginFiles(from, to)` — workspace files, relative paths only, `.daily` is not accessible |
-| `media` | `pick`, `list`, `get`, `url`, `relink`, `relinkDirectory`, `registerPluginFile`, `prepareImage`, `readText`, `copyToWorkspace`, `remove` — host-owned local file references; imports do not copy original media |
-| `image` | `status()`; `generate({ prompt, model, size, quality, n, references, outputDir, ... })` — GPT Image 2.6 on the user's OpenAI key. The key never reaches the plugin; images are saved under `outputDir` and their paths returned. Billed per call and never retried by the host |
+| `media` | `list`, `get`, `registerPluginFile`, `registerWorkspaceFile`, `prepareImage`, `readText`, `copyToWorkspace`, `remove` — host-owned local file references; imports do not copy original media |
+| `image` | `status()`; `generate({ prompt, model, size, quality, n, references, outputDir, ... })` — OpenAI image generation configured via Daily's unified `settings.image` (`defaultModel`, `models`, optional user/local `proxy`). The key never reaches the plugin; images are saved under `outputDir` and their paths returned. Billed per call and never retried by the host |
 | `network` | `fetch(url, { timeoutMs, headers })` — public HTTP(S) only, 2 MiB response cap |
 | `model` | `list()` — configured providers and models (no credentials); `invoke({ prompt, system, model, temperature, maxOutputTokens, reasoningEffort, images })` — `images` are up to 4 plugin-private paths, for providers whose `acceptsImages` is true. Resolves to `{ text, stopReason, usage }`: `stopReason` is `"max_tokens"` when the text was cut off, and `usage` holds token counts when the provider reports them |
-| `agent` | `list()`, `run(payload)`, `task.start/resume/retry/cancel`, `session.create/list/get/remove/appendMessages/updateEntry/stop/removeAgentTool` |
+| `agent` | `list()`, `task.start/resume/retry/cancel`, `session.create/list/get/remove/appendMessages/updateEntry/stop/removeAgentTool` |
 | events | `on("agent.progress", listener)`; `subscribeAgentProgress(streamId, onPatches)` and `applyAgentEventViewPatches(views, patches)` keep a live step list |
 
 Request payloads are limited to 512 KiB, except file writes (16 MiB). `files.readBase64` returns at most 20 MiB.
 
-The image key comes from an OpenAI provider in Daily settings whose endpoint is `https://api.openai.com/v1`, then `OPENAI_API_KEY`, then `~/.config/gpt-image-2-6/credentials.env` (mode 0600; `XDG_CONFIG_HOME`, `IMAGE26_CONFIG_DIR` and `%APPDATA%` are honored). Requests use Daily's normal network path unless that folder's `config.json` sets `proxyEnabled` with an HTTP(S) `proxy`.
+The image key comes from an OpenAI provider in Daily settings whose endpoint is `https://api.openai.com/v1`, or `OPENAI_API_KEY`. Default model, allowed models, and optional proxy are configured in Daily settings under `image` (`proxy` is read only from user and local scopes).
 
 ### Agent tasks
 
@@ -237,13 +234,7 @@ Event view titles and runtime status come from the Rust runtime in English. Call
 
 ## Referencing large local media
 
-Use `host.media.pick({ kind: "video" })` to open the native picker. The host stores a canonical file reference and returns metadata, including an opaque `id`, original `path`, `bytes`, `mime`, `available` and `changed`. No source bytes cross the JSONL bridge. Supported kinds are `video`, `image`, `audio` and `document`.
-
-`media.url(id)` returns a `daily-media:` URL suitable for a video/audio/image element. Videos support byte ranges and seeking; set `crossOrigin="anonymous"` before assigning the URL when sampling frames to canvas. The host revalidates the plugin and source on every request. URLs stop working when a workspace closes or a plugin is disabled. Supported extensions: MP4/M4V/MOV/WebM, PNG/JPEG/WebP, WAV/MP3/M4A/Ogg, TXT/Markdown/JSON/CSV/SRT/VTT; browser codec support still determines playback.
-
-`media.get` and `media.list` detect missing files and size/mtime changes. `media.relink(id)` opens the picker while retaining the stable reference id. `media.relinkDirectory()` matches direct children of a selected folder by unique name and original byte size, returning `{linked, missing}`; ambiguous names require individual relinking. `media.remove` only removes the reference, never the original file.
-
-For locally generated assets, use `media.registerPluginFile(path)`. For a file already inside the public workspace, use `media.registerWorkspaceFile(relativePath)`; workspace traversal, symlink escape and Daily's private directories remain blocked. Both register a reference without copying. Re-registering an unchanged path reuses its ID; a changed size/mtime creates a new reference so previous versions remain marked as changed. `workspace.list` includes `modifiedAt` in Unix milliseconds for file-stability checks. Model APIs accept plugin-private image paths: `media.prepareImage(id)` stages a reference image (at most 15 MiB) and returns such a path. `media.readText(id)` reads a selected text document with the existing 16 MiB text limit.
+For locally generated assets, use `media.registerPluginFile(path)`. For a file already inside the public workspace, use `media.registerWorkspaceFile(relativePath)`; workspace traversal, symlink escape and Daily's private directories remain blocked. Both register a reference without copying. Re-registering an unchanged path reuses its ID; a changed size/mtime creates a new reference so previous versions remain marked as changed. `media.get` and `media.list` detect missing files and size/mtime changes; `media.remove` only removes the reference, never the original file. `workspace.list` includes `modifiedAt` in Unix milliseconds for file-stability checks. Model APIs accept plugin-private image paths: `media.prepareImage(id)` stages a reference image (at most 15 MiB) and returns such a path. `media.readText(id)` reads a selected text document with the existing 16 MiB text limit.
 
 Export references by storing the media paths in JSON/CSV. Only when collecting a self-contained package, call `media.copyToWorkspace(id, relativePath)`. It copies on disk with bounded memory and atomically replaces the destination. `workspace.copyFromPluginFiles` uses the same streaming copy and no longer has the former 64 MiB cap. Neither copy API sends file contents through RPC; existing base64 and JSONL limits remain unchanged.
 
@@ -286,27 +277,7 @@ workflow in a Skill. Keep short, non-interactive transforms in bounded hooks
 or background task handlers. Lifecycle hooks run a single model round without
 tools or an independent transcript.
 
-### Legacy worker conversations
-
-A startup plugin publishes roles with `host.workers.register`. Each role has
-an ID, name, description and business objects with stable IDs and readable
-titles. Return the cleanup from `host.workers.handle` during deactivation.
-The handler receives a task context and a worker message containing
-`role`, `scope`, `message` and `sessionId`. Pass the session ID when starting
-`agent.task`. Use the task ID as the stream ID to display live progress in
-the host conversation. The SDK’s `startWorkersForPlugin` helper refreshes
-the directory as business objects change.
-
-Call `host.workers.send` to send a message from a plugin view. Pass the
-existing session ID to continue a conversation. For a domain task with its
-own handler, set the `worker` field on `tasks.submit`. Daily attaches the
-session ID and original message to the handler input as `sessionId` and
-`workerMessage`. Use `observeTasks` and the regular `agent.session` API
-to read the same records from a plugin view. Set stable operation keys
-and persist domain results before completing the task.
-
-The Router receives terminal events for work it delegated. A plugin’s
-scheduled runs use their own business-object threads.
+### Worker artifacts
 
 For a task that saves an object the user can open, include an `artifact`
 reference in the completed result after the domain write succeeds.

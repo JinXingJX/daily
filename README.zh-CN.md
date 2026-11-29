@@ -13,10 +13,10 @@ Daily 是一个本地桌面工作台，用来让 AI 智能体在你电脑上的�
 
 - **持久化的任务**：每个工作区把对话、轮次、工具调用和记忆保存在 `<workspace>/.daily/` 下，多个会话可以同时运行。
 - **可追溯的运行过程**：每一次模型请求、工具调用和结果都记录为可展开的步骤，并显示每轮用掉的 token；失败或被停止的轮次可以从断点继续。
-- **自带模型**：支持 OpenAI 兼容接口（OpenAI、本地服务、网关）、Anthropic 和 Gemini 的 API Key，均使用原生工具调用和流式输出；另有可选的非官方适配器，复用本机 Codex CLI 或 Antigravity 的登录。
+- **自带模型**：支持 OpenAI 兼容接口（OpenAI、本地服务、网关）、Anthropic 和 Gemini 的 API Key，均使用原生工具调用和流式输出；通过官方 ACP Harness 接入 Antigravity、Claude Code 与 Codex，另有可选的非官方 Codex CLI 登录适配器。
 - **智能体与钩子**：为智能体单独配置模型、提示词、上下文目录和插件；用 `@智能体名` 指定由谁处理，并在每轮开始前或完成后自动运行其他智能体。
 - **工作区工具**：智能体可以列出、读取和搜索工作区文件（只读，私有的 `.daily` 目录对其不可见），同一步里的多次读取会并行执行。
-- **独立的多智能体 SDK**：[`daily-agent-core`](crates/daily-agent-core) 提供运行管理、串行/并行/DAG 编排、递归代理、共享预算和版本化检查点；[`daily-agent-providers`](crates/daily-agent-providers) 提供模型协议。运行 `cargo run -p daily-agent-core --example framework` 可离线体验。桌面端保留 `daily_core::sdk` 兼容入口。
+- **独立的多智能体 SDK**：[`daily-agent-core`](crates/daily-agent-core) 提供运行管理、串行/并行/DAG 编排、递归代理、共享预算和版本化检查点；[`daily-agent-providers`](crates/daily-agent-providers) 提供模型协议。运行 `cargo run -p daily-agent-core --example framework` 可离线体验。
 - **插件**：内置 Writer、交易 Timeline、Journal 和短剧工坊。可安装 WebAssembly 扩展，由 Rust 校验其宿主调用。
 - **项目终端**：按项目启动 Codex CLI 或 Claude Code，查看会话历史与可用额度。
 
@@ -62,9 +62,9 @@ Windows 的源码构建和打包步骤见 [Windows 使用指南](docs/windows.md
 
 修改 Base URL 即可接入兼容服务，例如 Ollama（`http://localhost:11434/v1`）或各类网关。在界面中填写的 Key 保存在 `~/.daily/settings.json`，不在任何工作区内。文件格式见 [docs/settings.md](docs/settings.md)。
 
-### Codex 与 Antigravity（非官方）
+### ACP Harness 与 Codex 登录
 
-Daily 也可以复用本机已安装的 Codex CLI 或 Antigravity 2.x 客户端的登录。**这两个适配器为非官方实现，与 OpenAI 或 Google 无关，可能违反相应服务的条款，并可能随时失效。** 启用前请先阅读 [docs/subscription-adapters.md](docs/subscription-adapters.md)；Antigravity 适配器还需要自行提供 Daily 不附带的 OAuth client secret。
+Daily 通过官方 ACP（Agent Client Protocol）Harness 层接入 Antigravity（`agy acp`）、Claude Code（`claude-agent-acp`）和 Codex（`codex-acp`）。另外可选的 `codex_login` 适配器可复用本机 Codex CLI 登录（**为非官方实现，与 OpenAI 无关，可能随时失效**）。详见 [docs/subscription-adapters.md](docs/subscription-adapters.md)。
 
 ## 工作区与数据
 
@@ -113,7 +113,6 @@ GPUI 客户端 ──stdio 上的 JSONL──▶ daily-app-server
 ## 已知限制
 
 - 构建产物未签名。Windows CI 验证原生构建和 sidecar 行为，交互界面仍需 Windows 实机验收。
-- Antigravity 登录依赖 macOS 钥匙串，Windows 请使用 API Key 提供商。
 - 智能体系统提示词和内置模型提示词为英文。
 - 插件市场目前只是静态示例列表。
 - 每个工作区最多同时运行 4 个会话。

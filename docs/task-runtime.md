@@ -1,7 +1,6 @@
 # Durable plugin tasks
 
-Task execution belongs to a workspace, not to a page. The Rust sidecar owns a
-SQLite database (`.daily/tasks.sqlite3`). The native extension dispatcher claims declared task kinds in the sidecar independently of GPUI views.
+Task execution belongs to a workspace, not to a page. The Rust sidecar owns dedicated SQLite databases per domain: `.daily/tasks.sqlite3` (durable tasks, events, operations), `.daily/workers.sqlite3` (worker threads, outbox, questions, router inbox), and `.daily/capabilities.sqlite3` (plugin tool calls and object focus). Existing workspaces with legacy monolithic `.daily/tasks.sqlite3` migrate automatically and idempotently on startup. The native extension dispatcher claims declared task kinds in the sidecar independently of GPUI views.
 
 ## Contract
 

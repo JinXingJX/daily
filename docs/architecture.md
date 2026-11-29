@@ -23,11 +23,10 @@ GPUI windows ──▶ workspace registry
 | `packages/native-plugin-sdk/` | WIT contract for native extension components |
 | `packages/plugin-sdk/` | Compatibility SDK for external TypeScript plugin projects and the generated RPC method list |
 | `crates/daily-app-server/` | Bounded-concurrency stdio protocol server |
-| `crates/daily-desktop-runtime/src/tasks.rs` | SQLite task queue, leases, checkpoints, ordered events and operation results (bootstrapped via canonical `db.rs`) |
-| `crates/daily-agent-core/` | Standalone SDK: model interface, loop, async tools, transcripts, compaction, events, budgets, sub-agents and pause/resume state; no HTTP or desktop dependency |
-| `crates/daily-core/` | Compatibility re-export of `daily-desktop-runtime`; no second execution engine |
-| `crates/daily-agent-providers/` | Native model adapters and HTTP transports; `ProviderModel` binds them to the core contract; login adapters require the optional `login` feature |
-| `crates/daily-desktop-runtime/` | Desktop `runtime/`, `state/`, `agent/` (turns/planning/composition/hooks/workspace tools), `plugins/` (manifests, Wasm `native.rs`, host RPC), `workers/`, `mcp/`, `harness/`, `boards.rs`, `settings/`, `db.rs`, `net/` (HTTP + SSRF), and `fs_utils/` |
+| `crates/daily-desktop-runtime/src/tasks.rs` | Durable SQLite task queue (`.daily/tasks.sqlite3`), leases, checkpoints, ordered events and operation results (bootstrapped via canonical `db.rs`) |
+| `crates/daily-agent-core/` | Standalone host-agnostic SDK: model interface, loop, async tools, transcripts, compaction, events, budgets, sub-agents and pause/resume state; no HTTP, provider, or desktop dependency |
+| `crates/daily-agent-providers/` | Native model adapters and HTTP transports; `ProviderModel` binds them to the core contract; Codex CLI login requires the optional `login` feature |
+| `crates/daily-desktop-runtime/` | Desktop `runtime/`, `state/`, `agent/` (`runner.rs`, turns/planning/composition/hooks/workspace tools), `plugins/` (manifests, Wasm `native.rs`, host RPC), `workers/` (`.daily/workers.sqlite3`), `capabilities.rs` (`.daily/capabilities.sqlite3`), `mcp/`, `harness/`, `boards.rs`, `settings/`, `db.rs`, `net/` (HTTP + SSRF), and `fs_utils/` |
 
 ## Process model
 
@@ -41,7 +40,7 @@ continues receiving bytes by offset.
 
 GPUI saves window bounds and workspace paths to `gpui-window-state.json`. The first launch can import the existing window and preference files. Session, plugin and settings data continue to live in the workspace's `.daily/` directory.
 
-The task inbox reads durable snapshots from `.daily/tasks.sqlite3`. An interrupted attempt requires explicit continuation. External operations are journaled before dispatch and their results survive the loss of a worker. See [Durable plugin tasks](task-runtime.md).
+The task inbox reads durable snapshots from `.daily/tasks.sqlite3`, worker state and router inbox live in `.daily/workers.sqlite3`, and plugin tool calls/focus live in `.daily/capabilities.sqlite3` (existing workspaces with legacy monolithic `.daily/tasks.sqlite3` migrate automatically on startup). An interrupted attempt requires explicit continuation. External operations are journaled before dispatch and their results survive the loss of a worker. See [Durable plugin tasks](task-runtime.md).
 
 ## Projects and Git checkouts
 
@@ -55,7 +54,7 @@ files and branches available for explicit cleanup.
 
 ## Generated contracts
 
-Rust is the source of truth for the wire format. `crates/daily-app-protocol/` holds shared frames, event/error constants, and `boards`/`project`/`terminal` wire types consumed directly by both the backend and GPUI. `desktop_commands!` declares the dispatcher and the public Rust command list. `npm run gen:protocol` regenerates the TypeScript SDK's RPC method list from `PLUGIN_RPC_METHODS`. Run `npm run check:protocol` to verify it, and `npm run check:arch` to verify crate boundaries, layer acyclicity, GPUI theme hygiene, and command/WIT/SDK parity. Optional TypeScript wire bindings go into `target/protocol/` when explicitly exporting them with the Rust `ts` feature.
+Rust is the source of truth for the wire format. `crates/daily-app-protocol/` holds shared frames, event/error constants, and `boards`/`project`/`terminal` wire types consumed directly by both the backend and GPUI. `desktop_commands!` declares the dispatcher and the public Rust command list. `npm run gen:protocol` parses `PLUGIN_RPC_METHODS` directly from Rust to regenerate the TypeScript SDK's RPC method list (`packages/plugin-sdk/src/methods.generated.ts`). Run `npm run check:protocol` to verify it, and `npm run check:arch` to verify crate boundaries, layer acyclicity, GPUI theme hygiene, domain SQLite isolation, and command/WIT/SDK parity.
 
 ## Agent runtime
 
@@ -63,7 +62,7 @@ Rust is the source of truth for the wire format. `crates/daily-app-protocol/` ho
 
 `daily-agent-providers::ProviderModel` supplies built-in protocols through this interface. Resolved provider configuration is separate from desktop authentication settings and views. Default provider builds omit CLI/desktop login modules; Daily enables the `login` feature explicitly. Proxy, CA and network validation policies remain owned by the host.
 
-`daily_desktop_runtime::sdk` translates desktop task/model/event entry points into the same core loop. Chat and plugin callers use it; `daily_core::sdk` remains a compatibility re-export. Settings, history selection, hook prompts, plugin identities and `.daily` persistence belong to `daily-desktop-runtime`.
+`daily_desktop_runtime::agent::runner` binds desktop `ModelConfig` and `AgentTask` executions directly onto `daily_agent_core` and `daily_agent_providers::ProviderModel` with zero duplicate SDK facade. Settings, history selection, hook prompts, plugin identities and `.daily` persistence belong to `daily-desktop-runtime`.
 
 The core supplies `RunSupervisor`, serial/parallel/DAG workflows, independently bound recursive agents and handoffs. Descendants share cancellation, model/tool concurrency, absolute deadlines and aggregate request/tool/token budgets. Hooks use owned futures and the same turn budget. Versioned checkpoints use compare-and-swap revisions; they preserve the pending model round, completed tool cursor and recursive frames. The desktop adapter stores them in `.daily/agent-runs.sqlite3`; session and plugin state carry a run reference instead of copying transcripts/images. Failed runs reload current credentials. Completed results are reused; uncertain tools require a result or an explicit safe replay decision. Workflow state is also durable, so a completed child is recovered even if the parent graph write was interrupted. SDK event replay is bounded and process-local; durable plugin task events use their separate queue database.
 
@@ -95,7 +94,7 @@ Plugins are installed per workspace (`.daily/plugins.json`). GPUI provides nativ
 
 - **Views** are rendered by GPUI from declarative components. The sidecar activates extensions and handles their background dispatch independently of views.
 - **Host API**: every call is a plugin RPC dispatched by `plugins/rpc/mod.rs`. There is no per-capability permission system: an enabled plugin can call every method, so plugins are trusted code. The host still enforces enablement, path sandboxing, payload and collection limits, atomic writes, and the network guard.
-- **Agent APIs**: `agent.run` (compact prompt/context run on a configured agent) and `agent.task.*` (structured tasks with system/user/final prompts, context blocks, dynamic tools, sub-agents, and limits). Tasks can be linked to a host-owned agent session (`agent.session.*`), which keeps conversation history, run records, and compaction summaries. Pending runs live in `.daily/plugin-agent-runs/` and `.daily/plugin-agent-task-runs/`, bound to the plugin that created them.
+- **Agent APIs**: `agent.task.*` provides structured tasks with system/user/final prompts, context blocks, dynamic tools, sub-agents, and limits. Tasks can be linked to a host-owned agent session (`agent.session.*`), which keeps conversation history, run records, and compaction summaries. Pending runs live in `.daily/plugin-agent-task-runs/`, bound to the plugin that created them.
 - **Storage**: `storage.*` keeps small JSON values per plugin with atomic compare-and-swap; `plugin.files.*` is a private folder under `.daily/plugin-files/<plugin>/`; `workspace.*` reads and writes workspace files outside `.daily`.
 - **Network**: `network.fetch` allows only public HTTP(S) targets, re-resolves DNS on every redirect, ignores system proxies, rejects credentials in URLs and unsafe headers, strips credentials on cross-origin redirects, and caps responses at 2 MiB.
 - **Installation** validates the selected manifest, its relative Wasm entry and the component ABI before enabling the extension.
@@ -108,7 +107,7 @@ The Router dispatches plugin work through host tools. A plugin that declares too
 
 Daily Native binds plugin tools in-process. ACP renders the same capability set over Daily MCP for Claude Code, Codex and Antigravity. Each Worker can list and read its bound Skills, ask for clarification and await scoped approval. The host validates requests and queues tool invocations against the plugin's existing handlers. Pending Native calls resume from a Core checkpoint. Pending ACP calls release the external process and start a new turn segment using the stored result.
 
-Worker tasks, tool calls and Router receipts are durable. Worker and plugin tool leases have separate capacity limits. Domain results can reference a plugin view and object. The compatibility API continues to serve legacy Worker threads, scheduled plugin work and existing plugin agent tasks.
+Worker tasks, tool calls and Router receipts are durable across `.daily/tasks.sqlite3`, `.daily/workers.sqlite3`, and `.daily/capabilities.sqlite3`. Worker and plugin tool leases have separate capacity limits. Domain results can reference a plugin view and object.
 
 ## Settings and providers
 

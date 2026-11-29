@@ -33,6 +33,11 @@ The user file is created from a template on first launch.
     "temperature": 0.2,         // 0–2
     "maxOutputTokens": 32000    // 128–128000; lowered for you when the model allows less
   },
+  "image": {
+    "defaultModel": "gpt-image-1",
+    "models": ["gpt-image-1", "gpt-image-1-mini"],
+    "proxy": null                      // user/local scopes only; optional HTTP(S) proxy URL
+  },
   "auth": {
     "selectedAuthConfigId": "openai",
     "configs": [
@@ -64,7 +69,9 @@ Configurations with the same `id` in a higher scope replace the lower one; new i
 | `anthropic_messages` | API key | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` |
 | `gemini_api` | API key | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
 | `codex_login` | Local Codex CLI sign-in (unofficial) | `https://chatgpt.com/backend-api/codex` | — |
-| `antigravity_login` | Antigravity 2.x sign-in, macOS only (unofficial) | fixed | — |
+
+> **Antigravity:** Use the **Antigravity (ACP)** harness (`agy acp`) instead of a model provider. Legacy `antigravity_login` entries in existing `settings.json` files are automatically ignored with a non-fatal warning on load.
+> **Snapshot redaction:** Workspace snapshots never embed raw settings files or API key secrets (`ModelAuthConfigView` exposes `apiKeySet: boolean`); the Settings editor fetches raw scope files on demand via `get_settings_scopes`.
 
 For key-based providers the key is resolved in this order: the variable named by `apiKeyEnv`, `apiKey`, then the conventional variables above. When `models` is not empty, a selected model outside the list falls back to `defaultModel`.
 
@@ -81,7 +88,6 @@ Agents are stored in the workspace (`.daily/workspace.json`) and edited in **Set
 | Variable | Effect |
 | --- | --- |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY` | Fallback API keys, see above |
-| `DAILY_ANTIGRAVITY_CLIENT_SECRET`, `DAILY_ANTIGRAVITY_CLIENT_ID` | OAuth client used to refresh Antigravity tokens (see [subscription-adapters.md](subscription-adapters.md)) |
 | `HTTP_PROXY`, `HTTPS_PROXY` | Proxy for model requests (plugin `network.fetch` never uses a proxy) |
 | `CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE` | Extra CA certificates for model requests |
 | `DAILY_WORKSPACE` | Development builds only: open this workspace on launch |

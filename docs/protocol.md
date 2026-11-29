@@ -67,7 +67,7 @@ See `desktop_commands!` in `crates/daily-desktop-runtime/src/runtime/mod.rs` for
 
 | Group | Commands |
 | --- | --- |
-| State and settings | `get_app_snapshot`, `get_workspace_snapshot`, `get_session_snapshot`, `observe_state`, `unobserve_state`, `reload_settings`, `save_settings_file_content`, `save_auth_settings_content`, `delete_auth_settings_content` |
+| State and settings | `get_workspace_snapshot`, `get_session_snapshot`, `get_settings_scopes`, `observe_state`, `unobserve_state`, `reload_settings`, `save_settings_file_content`, `save_auth_settings_content`, `delete_auth_settings_content` |
 | Codex & harnesses | `get_codex_auth_status`, `start_codex_login`, `save_codex_auth_settings_content`, `save_harness_config`, `delete_harness_config`, `check_harnesses_availability`, `set_default_harness`, `set_session_runtime`, `probe_harness`, `harness_respond_interaction`, `list_projected_skills` |
 | Workspace & projects | `create_workspace_node`, `add_project`, `remove_project`, `create_worktree_session`, `rename_workspace_node`, `move_workspace_node`, `delete_workspace_node`, `open_session`, `project_list_files`, `project_read_file`, `project_git_changes` |
 | Spatial boards | `board_list`, `board_get`, `board_save`, `board_propose`, `board_delete` |
@@ -92,11 +92,7 @@ newer than the installed conversation projection requires
 skipped. `get_workspace_snapshot` refreshes the workspace projection. Legacy
 stdio callers that never observe state still receive `app://state`.
 
-The terminal worker exposes the same terminal commands over its own stdio
-connection. `terminal_observe` registers `input.id` for `input.terminalId` and
-returns bounded history with byte offsets. `terminal_unobserve` releases the
-observation. History and live bytes can overlap at attachment. Clients
-deduplicate by offset and request `terminal_history` after a gap.
+The terminal worker (`daily-app-server --terminal-worker`) exclusively owns the terminal commands (`terminal_*`) over its own stdio connection. `terminal_observe` registers `input.id` for `input.terminalId` and returns bounded history with byte offsets. `terminal_unobserve` releases the observation. History and live bytes can overlap at attachment. Clients deduplicate by offset and request `terminal_history` after a gap.
 
 `plugin_host_rpc` carries a plugin call: `{ "pluginId", "method", "payload" }`. Methods are listed in `PLUGIN_RPC_METHODS` (`crates/daily-desktop-runtime/src/plugins/rpc/mod.rs`, generated into `packages/plugin-sdk/src/methods.generated.ts`).
 

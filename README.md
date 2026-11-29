@@ -13,10 +13,10 @@ Daily is a local desktop workbench for running AI agents against a folder on you
 
 - **Persistent tasks.** Each workspace keeps its chat sessions, turns, tool calls, and memory under `<workspace>/.daily/`. Several sessions can run at the same time.
 - **Inspectable runs.** Every model request, tool call, and result is recorded as a step you can expand, with the tokens each turn used. Failed or stopped turns continue from their last checkpoint.
-- **Bring your own model.** OpenAI-compatible APIs (OpenAI, local servers, gateways), Anthropic, and Gemini with an API key, all with native tool calling and streaming. Optional, unofficial adapters reuse a local Codex CLI or Antigravity sign-in.
+- **Bring your own model.** OpenAI-compatible APIs (OpenAI, local servers, gateways), Anthropic, and Gemini with an API key, all with native tool calling and streaming. Connect Claude Code, Codex, and Antigravity via ACP harnesses, or use the optional unofficial Codex CLI login adapter.
 - **Agents and hooks.** Configure agents with their own model, prompt, context folders, and plugins. Route a message with `@Agent Name`, and run other agents automatically before or after a turn.
 - **Workspace tools.** Agents can list, read, and search files in the workspace (read-only; the private `.daily` folder is hidden). Several reads of one step run in parallel.
-- **Standalone multi-agent SDK.** [`daily-agent-core`](crates/daily-agent-core) provides supervision, serial/parallel/DAG workflows, recursive agents, shared budgets and versioned checkpoints; [`daily-agent-providers`](crates/daily-agent-providers) supplies model protocols. Run `cargo run -p daily-agent-core --example framework` offline. The desktop retains the `daily_core::sdk` compatibility entry point.
+- **Standalone multi-agent SDK.** [`daily-agent-core`](crates/daily-agent-core) provides supervision, serial/parallel/DAG workflows, recursive agents, shared budgets and versioned checkpoints; [`daily-agent-providers`](crates/daily-agent-providers) supplies model protocols. Run `cargo run -p daily-agent-core --example framework` offline.
 - **Plugins.** Writer, Trading Timeline, Journal, and Short Drama are built in. Installable WebAssembly extensions use the validated host API.
 - **Project terminals.** Run Codex CLI and Claude Code in project directories and view session history and quota when available.
 
@@ -62,9 +62,9 @@ Configure the provider, model ID, and credentials in `auth.configs`. Set `apiKey
 
 Change the base URL to use a compatible server such as Ollama (`http://localhost:11434/v1`) or a gateway. Keys entered in the UI are saved to `~/.daily/settings.json`, outside your workspaces. See [docs/settings.md](docs/settings.md) for the file format.
 
-### Codex and Antigravity (unofficial)
+### ACP harnesses & Codex login
 
-Daily can also reuse the sign-in of a locally installed Codex CLI or Antigravity 2.x client. **These adapters are unofficial, not affiliated with OpenAI or Google, may violate those services' terms, and can stop working at any time.** Read [docs/subscription-adapters.md](docs/subscription-adapters.md) before enabling them; the Antigravity adapter also needs an OAuth client secret that Daily does not ship.
+Daily integrates Antigravity (`agy acp`), Claude Code (`claude-agent-acp`), and Codex (`codex-acp`) through the official Agent Client Protocol (ACP) harness layer. Daily can also reuse a locally installed Codex CLI sign-in via the optional `codex_login` provider (**unofficial, not affiliated with OpenAI, and may stop working at any time**). Read [docs/subscription-adapters.md](docs/subscription-adapters.md) for setup details.
 
 ## Workspaces and data
 
@@ -114,7 +114,6 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 ## Known limitations
 
 - Builds are unsigned. Windows CI validates native builds and sidecar behavior; interactive desktop behavior still needs a Windows smoke test.
-- Antigravity sign-in depends on macOS Keychain and is unavailable on Windows; API-key providers work across platforms.
 - Agent system prompts and built-in model prompts are English.
 - The plugin marketplace is a static demo list.
 - Up to 4 sessions per workspace run at once.
