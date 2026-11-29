@@ -525,3 +525,43 @@ fn local_projects_and_scoped_sessions_lifecycle() {
 
     let _ = std::fs::remove_dir_all(project_dir);
 }
+
+#[test]
+fn legacy_workspace_with_retired_antigravity_login_provider_loads_cleanly() {
+    let root = std::env::temp_dir().join(format!(
+        "daily-legacy-antigravity-workspace-{}",
+        crate::util::unique_stamp()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let settings = crate::settings::default_settings(&root).unwrap();
+    let state = AppState::seeded(
+        &root,
+        settings.agent.clone(),
+        settings.model.clone(),
+        settings.view.clone(),
+    )
+    .unwrap();
+    state.persist(&root).unwrap();
+
+    // Simulate a legacy workspace.json persisted before antigravity_login was retired.
+    let ws_path = crate::state::persistence::workspace_file_path(&root);
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&ws_path).unwrap()).unwrap();
+    doc["agentApps"][0]["providerKind"] = serde_json::json!("antigravity_login");
+    doc["agentApps"][0]["authConfigId"] = serde_json::json!("antigravity");
+    std::fs::write(&ws_path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+
+    let loaded = AppState::load_from_disk(
+        &root,
+        settings.agent,
+        settings.model.clone(),
+        settings.view,
+        crate::plugins::PluginState::default(),
+    )
+    .expect("legacy workspace containing antigravity_login must load cleanly");
+    assert_eq!(
+        loaded.agent_apps[0].auth_config_id,
+        settings.model.auth_config_id
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

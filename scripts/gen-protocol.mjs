@@ -12,7 +12,8 @@ if (!block) {
   throw new Error(`Could not locate PLUGIN_RPC_METHODS in ${rpcSource}`);
 }
 
-const methods = [...block[1].matchAll(/\("([^"]+)",\s*spec\(/g)].map((m) => m[1]);
+const bodyWithoutComments = block[1].replace(/\/\/[^\n]*/g, "");
+const methods = [...bodyWithoutComments.matchAll(/\(\s*"([^"]+)",\s*spec\(/g)].map((m) => m[1]);
 if (methods.length === 0) {
   throw new Error(`Parsed 0 methods from PLUGIN_RPC_METHODS in ${rpcSource}`);
 }

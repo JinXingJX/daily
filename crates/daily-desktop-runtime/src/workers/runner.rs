@@ -365,6 +365,7 @@ fn deliver_answers(app: &RuntimeContext) -> Result<(), String> {
                  JOIN worker_agent_turns a ON a.session=q.session AND a.turn=q.turn
                  JOIN worker_messages m ON m.rowid=a.message
                  WHERE q.answer IS NOT NULL AND q.delivered=0
+                 ORDER BY q.rowid DESC
                  LIMIT 100",
             )
             .map_err(err)?;
@@ -391,10 +392,17 @@ fn deliver_answers(app: &RuntimeContext) -> Result<(), String> {
         .collect::<Vec<_>>();
     let summaries = store.tasks.summaries_by_ids(&task_ids)?;
 
+    let mut stale_ids = Vec::new();
     for (id, session, turn, provider_call, answer, task) in candidates {
-        let Some(task_status) = summaries.get(&task).map(|meta| meta.status.as_str()) else {
+        let task_status = summaries.get(&task).map(|meta| meta.status.as_str());
+        let Some(task_status) = task_status else {
+            stale_ids.push(id);
             continue;
         };
+        if matches!(task_status, "completed" | "failed" | "cancelled") {
+            stale_ids.push(id);
+            continue;
+        }
         if !matches!(task_status, "waiting_input" | "running" | "interrupted") {
             continue;
         }
@@ -448,6 +456,15 @@ fn deliver_answers(app: &RuntimeContext) -> Result<(), String> {
             db.execute("UPDATE worker_questions SET delivered=1 WHERE id=?", [&id])
                 .map(|_| ())
                 .map_err(err)
+        })?;
+    }
+    if !stale_ids.is_empty() {
+        store.workers.transaction(|db| {
+            for id in &stale_ids {
+                db.execute("UPDATE worker_questions SET delivered=1 WHERE id=?", [id])
+                    .map_err(err)?;
+            }
+            Ok(())
         })?;
     }
     Ok(())
@@ -562,7 +579,7 @@ fn resume_workers(store: &AgentStore) -> Result<(), String> {
 }
 
 pub(super) fn sync_outbox(store: &AgentStore) -> Result<(), String> {
-    let cursor: i64 = store.workers.query(|db| {
+    let mut cursor: i64 = store.workers.query(|db| {
         db.query_row(
             "SELECT value FROM worker_meta WHERE key='task_event_cursor'",
             [],
@@ -573,37 +590,43 @@ pub(super) fn sync_outbox(store: &AgentStore) -> Result<(), String> {
         .and_then(|raw| raw.parse::<i64>().ok())
         .map_or(Ok(0), Ok)
     })?;
-    let events = store.tasks.receipt_events_since(CUSTOM, cursor)?;
-    if events.is_empty() {
-        return Ok(());
-    }
-    store.workers.transaction(|db| {
-        let mut max_seq = cursor;
-        for event in events {
-            max_seq = max_seq.max(event.seq);
-            let parent: Option<i64> = db
-                .query_row(
-                    "SELECT parent FROM worker_messages WHERE task=? AND parent IS NOT NULL",
-                    [&event.task_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(err)?;
-            if let Some(parent) = parent {
-                db.execute(
-                    "INSERT OR IGNORE INTO worker_outbox(cursor,task,parent,status,body) VALUES(?,?,?,?,?)",
-                    params![event.seq, event.task_id, parent, event.status, event.body],
-                )
-                .map_err(err)?;
-            }
+    loop {
+        let events = store.tasks.receipt_events_since(CUSTOM, cursor)?;
+        if events.is_empty() {
+            return Ok(());
         }
-        db.execute(
-            "INSERT OR REPLACE INTO worker_meta(key, value) VALUES('task_event_cursor', ?)",
-            [max_seq.to_string()],
-        )
-        .map_err(err)?;
-        Ok(())
-    })
+        let batch_len = events.len();
+        cursor = store.workers.transaction(|db| {
+            let mut max_seq = cursor;
+            for event in events {
+                max_seq = max_seq.max(event.seq);
+                let parent: Option<i64> = db
+                    .query_row(
+                        "SELECT parent FROM worker_messages WHERE task=? AND parent IS NOT NULL",
+                        [&event.task_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(err)?;
+                if let Some(parent) = parent {
+                    db.execute(
+                        "INSERT OR IGNORE INTO worker_outbox(cursor,task,parent,status,body) VALUES(?,?,?,?,?)",
+                        params![event.seq, event.task_id, parent, event.status, event.body],
+                    )
+                    .map_err(err)?;
+                }
+            }
+            db.execute(
+                "INSERT OR REPLACE INTO worker_meta(key, value) VALUES('task_event_cursor', ?)",
+                [max_seq.to_string()],
+            )
+            .map_err(err)?;
+            Ok(max_seq)
+        })?;
+        if batch_len < 200 {
+            return Ok(());
+        }
+    }
 }
 
 pub(crate) fn enqueue_message(

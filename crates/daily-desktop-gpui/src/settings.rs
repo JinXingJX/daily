@@ -12,6 +12,7 @@ pub struct SettingsEditor {
     text: Entity<Composer>,
     scopes: Vec<Scope>,
     selected: usize,
+    refresh_seq: u64,
     loading: bool,
     saving: bool,
     status: Option<Result<(), String>>,
@@ -26,6 +27,7 @@ impl SettingsEditor {
             text,
             scopes: Vec::new(),
             selected: 0,
+            refresh_seq: 0,
             loading: true,
             saving: false,
             status: None,
@@ -38,6 +40,8 @@ impl SettingsEditor {
         if self.saving {
             return;
         }
+        self.refresh_seq = self.refresh_seq.wrapping_add(1);
+        let seq = self.refresh_seq;
         let client = self.client.clone();
         self.loading = true;
         let request = self.background.spawn(async move {
@@ -51,6 +55,9 @@ impl SettingsEditor {
                 .map_err(|error| error.to_string())
                 .and_then(|result| result);
             let _ = view.update(cx, |settings, cx| {
+                if settings.refresh_seq != seq || settings.saving {
+                    return;
+                }
                 settings.loading = false;
                 match result {
                     Ok(scopes) => settings.sync_scopes(scopes, cx),
@@ -129,7 +136,9 @@ impl SettingsEditor {
             return;
         }
         self.saving = true;
+        self.refresh_seq = self.refresh_seq.wrapping_add(1);
         self.status = None;
+        let saved_scope = scope.clone();
         let sent = content.clone();
         let request = self.background.spawn(async move {
             client
@@ -147,11 +156,22 @@ impl SettingsEditor {
                 .map(|_| ());
             let _ = view.update(cx, |settings, cx| {
                 settings.saving = false;
-                if result.is_ok() {
-                    settings.scopes[settings.selected].content = sent;
+                let saved = result.is_ok();
+                if saved {
+                    if let Some(target) = settings
+                        .scopes
+                        .iter_mut()
+                        .find(|entry| entry.scope == saved_scope)
+                    {
+                        target.content = sent;
+                    }
                 }
                 settings.status = Some(result);
-                cx.notify();
+                if saved {
+                    settings.refresh_from_host(cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();

@@ -79,6 +79,8 @@ pub(crate) fn migrate_from_legacy_sqlite(
     }
 
     let legacy_path = resolve_sandboxed_path(root, relative_legacy_path)?;
+    resolve_sandboxed_path(root, &format!("{relative_legacy_path}-wal"))?;
+    resolve_sandboxed_path(root, &format!("{relative_legacy_path}-shm"))?;
     if legacy_path.is_file() {
         conn.execute(
             "ATTACH DATABASE ?1 AS legacy",

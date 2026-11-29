@@ -225,6 +225,17 @@ pub struct AgentHookConfig {
     pub agent_app_ids: Vec<u64>,
 }
 
+fn deserialize_compat_provider_kind<'de, D>(deserializer: D) -> Result<ModelProviderKind, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    if raw == "antigravity_login" {
+        return Ok(ModelProviderKind::CodexLogin);
+    }
+    ModelProviderKind::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(raw))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAppConfig {
@@ -235,6 +246,7 @@ pub struct AgentAppConfig {
     pub harness_kind: crate::harness::HarnessKind,
     #[serde(default = "default_harness_id")]
     pub harness_id: String,
+    #[serde(deserialize_with = "deserialize_compat_provider_kind")]
     pub provider_kind: ModelProviderKind,
     #[serde(default = "default_auth_config_id")]
     pub auth_config_id: String,

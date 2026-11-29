@@ -285,35 +285,45 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
     }
     let request = request.to_string();
 
-    if let Some((original, session, task)) = store.workers.query(|db| {
-        db.query_row(
-            "SELECT request,session,task FROM worker_requests WHERE owner=? AND key=?",
-            params![owner, key],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(err)
-    })? {
-        if original != request {
-            return Err("Worker request key was already used.".into());
-        }
-        let task_owner = store
-            .tasks
-            .get_owner(&task)?
-            .ok_or_else(|| "Task storage: Query returned no rows".to_string())?;
-        let snapshot = store
-            .tasks
-            .rpc(&task_owner, "tasks.get", json!({"taskId": task}))?;
-        return Ok(json!({"sessionId": session, "task": snapshot}));
+    enum SendPlan {
+        Existing {
+            session: String,
+            task_id: String,
+        },
+        ReservedNew {
+            session: String,
+            task_id: String,
+        },
+        CheckQuestions {
+            session: String,
+            questions: Vec<(String, String)>,
+        },
     }
 
-    let (session, pending_questions) = store.workers.transaction(|db| {
+    let origin_turn = parent.and(p["originTurn"].as_u64()).map(|id| id as i64);
+    let candidate_task_id = crate::tasks::allocate_task_id();
+    let plan = store.workers.transaction(|db| {
+        if let Some((original, session, task_id)) = db
+            .query_row(
+                "SELECT request,session,task FROM worker_requests WHERE owner=? AND key=?",
+                params![owner, key],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(err)?
+        {
+            if original != request {
+                return Err("Worker request key was already used.".into());
+            }
+            return Ok(SendPlan::Existing { session, task_id });
+        }
+
         let session = match existing {
             Some(id) => id.to_owned(),
             None if fresh => {
@@ -344,48 +354,38 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
             })
             .map_err(err)?;
         let questions = rows.collect::<Result<Vec<_>, _>>().map_err(err)?;
-        Ok((session, questions))
+        if !questions.is_empty() {
+            return Ok(SendPlan::CheckQuestions { session, questions });
+        }
+
+        let origin = parent.map(|n| n as i64).or(db
+            .query_row(
+                "SELECT parent FROM worker_messages WHERE session=? AND parent IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                [&session],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?);
+        db.execute(
+            "INSERT INTO worker_messages(task,session,parent,origin_turn) VALUES(?,?,?,?)",
+            params![candidate_task_id, session, origin, origin_turn],
+        )
+        .map_err(err)?;
+        db.execute(
+            "INSERT INTO worker_requests VALUES(?,?,?,?,?)",
+            params![owner, key, request, session, candidate_task_id],
+        )
+        .map_err(err)?;
+        Ok(SendPlan::ReservedNew {
+            session,
+            task_id: candidate_task_id.clone(),
+        })
     })?;
 
-    let active_question = if pending_questions.is_empty() {
-        None
-    } else {
-        let task_ids = pending_questions
-            .iter()
-            .map(|(_, task)| task.clone())
-            .collect::<Vec<_>>();
-        let summaries = store.tasks.summaries_by_ids(&task_ids)?;
-        pending_questions.into_iter().find(|(_, task)| {
-            summaries.get(task).is_some_and(|meta| {
-                matches!(
-                    meta.status.as_str(),
-                    "running" | "waiting_input" | "interrupted"
-                )
-            })
-        })
-    };
-
-    let task = if let Some((question_id, task_id)) = active_question {
-        store.workers.transaction(|db| {
-            db.execute(
-                "UPDATE worker_questions SET answer=? WHERE id=?",
-                params![message, question_id],
-            )
-            .map_err(err)?;
-            db.execute(
-                "INSERT OR IGNORE INTO worker_requests VALUES(?,?,?,?,?)",
-                params![owner, key, request, session, task_id],
-            )
-            .map_err(err)?;
-            Ok(())
-        })?;
-        store
-            .tasks
-            .rpc(CUSTOM, "tasks.get", json!({"taskId": task_id}))?
-    } else {
-        let task = store.tasks.rpc(
+    let submit_reserved = |session: &str, task_id: &str| -> Result<Value, String> {
+        match store.tasks.submit_with_id(
             CUSTOM,
-            "tasks.submit",
+            task_id,
             json!({
                 "kind": AGENT_KIND,
                 "title": role.name,
@@ -402,31 +402,152 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
                     "pluginVersion": plugin_version,
                 },
             }),
-        )?;
-        let task_id = text(&task, "id")?;
-        store.workers.transaction(|db| {
-            let origin = parent.map(|n| n as i64).or(db
-                .query_row(
-                    "SELECT parent FROM worker_messages WHERE session=? AND parent IS NOT NULL ORDER BY rowid DESC LIMIT 1",
-                    [&session],
-                    |r| r.get(0),
+        ) {
+            Ok(task) => Ok(task),
+            Err(error) => {
+                let _ = store.workers.transaction(|db| {
+                    db.execute(
+                        "DELETE FROM worker_requests WHERE owner=? AND key=? AND task=?",
+                        params![owner, key, task_id],
+                    )
+                    .map_err(err)?;
+                    db.execute("DELETE FROM worker_messages WHERE task=?", [task_id])
+                        .map_err(err)?;
+                    Ok(())
+                });
+                Err(error)
+            }
+        }
+    };
+
+    let (session, task) = match plan {
+        SendPlan::Existing { session, task_id } => {
+            let task_owner = store
+                .tasks
+                .get_owner(&task_id)?
+                .ok_or_else(|| "Task storage: Query returned no rows".to_string())?;
+            let snapshot = store
+                .tasks
+                .rpc(&task_owner, "tasks.get", json!({"taskId": task_id}))?;
+            (session, snapshot)
+        }
+        SendPlan::ReservedNew { session, task_id } => {
+            let task = submit_reserved(&session, &task_id)?;
+            (session, task)
+        }
+        SendPlan::CheckQuestions { session, questions } => {
+            let task_ids = questions
+                .iter()
+                .map(|(_, task)| task.clone())
+                .collect::<Vec<_>>();
+            let summaries = store.tasks.summaries_by_ids(&task_ids)?;
+            let active_question = questions.into_iter().find(|(_, task)| {
+                summaries.get(task).is_some_and(|meta| {
+                    matches!(
+                        meta.status.as_str(),
+                        "running" | "waiting_input" | "interrupted"
+                    )
+                })
+            });
+
+            enum FollowUp {
+                Existing { session: String, task_id: String },
+                Answered { task_id: String },
+                ReservedNew { task_id: String },
+            }
+
+            let follow_up = store.workers.transaction(|db| {
+                if let Some((original, prev_session, task_id)) = db
+                    .query_row(
+                        "SELECT request,session,task FROM worker_requests WHERE owner=? AND key=?",
+                        params![owner, key],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(err)?
+                {
+                    if original != request {
+                        return Err("Worker request key was already used.".into());
+                    }
+                    return Ok(FollowUp::Existing {
+                        session: prev_session,
+                        task_id,
+                    });
+                }
+                if let Some((question_id, task_id)) = active_question {
+                    if db
+                        .execute(
+                            "UPDATE worker_questions SET answer=? WHERE id=? AND answer IS NULL",
+                            params![message, question_id],
+                        )
+                        .map_err(err)?
+                        == 1
+                    {
+                        db.execute(
+                            "INSERT INTO worker_requests VALUES(?,?,?,?,?)",
+                            params![owner, key, request, session, task_id],
+                        )
+                        .map_err(err)?;
+                        return Ok(FollowUp::Answered { task_id });
+                    }
+                }
+                let origin = parent.map(|n| n as i64).or(db
+                    .query_row(
+                        "SELECT parent FROM worker_messages WHERE session=? AND parent IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                        [&session],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(err)?);
+                db.execute(
+                    "INSERT INTO worker_messages(task,session,parent,origin_turn) VALUES(?,?,?,?)",
+                    params![candidate_task_id, session, origin, origin_turn],
                 )
-                .optional()
-                .map_err(err)?);
-            let origin_turn = parent.and(p["originTurn"].as_u64()).map(|id| id as i64);
-            db.execute(
-                "INSERT OR IGNORE INTO worker_messages(task,session,parent,origin_turn) VALUES(?,?,?,?)",
-                params![task_id, session, origin, origin_turn],
-            )
-            .map_err(err)?;
-            db.execute(
-                "INSERT OR IGNORE INTO worker_requests VALUES(?,?,?,?,?)",
-                params![owner, key, request, session, task_id],
-            )
-            .map_err(err)?;
-            Ok(())
-        })?;
-        task
+                .map_err(err)?;
+                db.execute(
+                    "INSERT INTO worker_requests VALUES(?,?,?,?,?)",
+                    params![owner, key, request, session, candidate_task_id],
+                )
+                .map_err(err)?;
+                Ok(FollowUp::ReservedNew {
+                    task_id: candidate_task_id.clone(),
+                })
+            })?;
+
+            match follow_up {
+                FollowUp::Existing {
+                    session: prev_session,
+                    task_id,
+                } => {
+                    let task_owner = store
+                        .tasks
+                        .get_owner(&task_id)?
+                        .ok_or_else(|| "Task storage: Query returned no rows".to_string())?;
+                    let snapshot =
+                        store
+                            .tasks
+                            .rpc(&task_owner, "tasks.get", json!({"taskId": task_id}))?;
+                    (prev_session, snapshot)
+                }
+                FollowUp::Answered { task_id } => {
+                    let snapshot =
+                        store
+                            .tasks
+                            .rpc(CUSTOM, "tasks.get", json!({"taskId": task_id}))?;
+                    (session, snapshot)
+                }
+                FollowUp::ReservedNew { task_id } => {
+                    let task = submit_reserved(&session, &task_id)?;
+                    (session, task)
+                }
+            }
+        }
     };
     Ok(json!({"sessionId": session, "task": task}))
 }

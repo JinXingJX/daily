@@ -258,6 +258,19 @@ impl TaskStore {
         self.transaction(|db| handle_rpc(db, plugin, method, payload))
     }
 
+    pub(crate) fn submit_with_id(
+        &self,
+        plugin: &str,
+        task_id: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        bounded(&payload)?;
+        self.transaction(|db| {
+            expire(db)?;
+            submit_task(db, plugin, payload, Some(task_id))
+        })
+    }
+
     /// Starts once, or returns the recorded outcome. Completion is independent of the worker lease.
     pub(crate) fn begin_operation(
         &self,
@@ -414,7 +427,7 @@ impl TaskStore {
                      FROM tasks
                      WHERE plugin_id=? AND json_extract(summary,'$.kind')=?
                        AND json_extract(summary,'$.status') IN ('waiting_input','interrupted')
-                     ORDER BY rowid DESC LIMIT 100",
+                     ORDER BY (json_extract(summary,'$.status')='waiting_input') DESC, rowid DESC LIMIT 100",
                 )
                 .map_err(err)?;
             let rows = stmt
@@ -499,6 +512,101 @@ impl TaskStore {
     }
 }
 
+pub(crate) fn allocate_task_id() -> String {
+    format!("task-{}-{}", unique_stamp(), crate::util::random_hex(4))
+}
+
+fn submit_task(
+    db: &Connection,
+    plugin: &str,
+    payload: Value,
+    preset_id: Option<&str>,
+) -> Result<Value, String> {
+    let kind = field(&payload, "kind")?;
+    let key = field(&payload, "requestKey")?;
+    let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("");
+    if scope.len() > 256 {
+        return Err("Task scope is too long.".into());
+    }
+    let exclusive = payload
+        .get("exclusiveKey")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if exclusive.as_ref().is_some_and(|value| value.len() > 256) {
+        return Err("Task exclusive key is too long.".into());
+    }
+    let input = payload.get("input").cloned().unwrap_or(Value::Null);
+    let existing: Option<String> = db
+        .query_row(
+            "SELECT id FROM tasks WHERE plugin_id=? AND request_key=?",
+            params![plugin, key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    if let Some(id) = existing {
+        let task = load(db, plugin, &id)?;
+        if task.kind != kind
+            || task.scope != scope
+            || task.input != input
+            || task.exclusive_key != exclusive
+        {
+            return Err("Task request key was already used with different parameters.".into());
+        }
+        return Ok(task.snapshot());
+    }
+    if exclusive.is_some() && exclusive_active(db, plugin, exclusive.as_deref(), None)? {
+        return Err("A task with this exclusive key is already active.".into());
+    }
+    let now = unix_timestamp();
+    let is_managed_worker = plugin == crate::workers::CUSTOM && kind == crate::workers::AGENT_KIND;
+    let mut task = Task {
+        capability_tool: (kind == "daily.capability")
+            .then(|| input["toolId"].as_str())
+            .flatten()
+            .map(str::to_owned),
+        worker_role: is_managed_worker
+            .then(|| input.get("role").and_then(Value::as_str))
+            .flatten()
+            .map(str::to_owned),
+        worker_session_id: is_managed_worker
+            .then(|| input.get("sessionId").and_then(Value::as_str))
+            .flatten()
+            .map(str::to_owned),
+        title: payload
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(kind)
+            .chars()
+            .take(160)
+            .collect(),
+        id: preset_id
+            .map(str::to_owned)
+            .unwrap_or_else(allocate_task_id),
+        plugin_id: plugin.into(),
+        kind: kind.into(),
+        scope: scope.into(),
+        request_key: key.into(),
+        exclusive_key: exclusive,
+        status: "queued".into(),
+        attempt: 0,
+        cursor: 0,
+        progress: Value::Null,
+        result: Value::Null,
+        artifact: None,
+        error: None,
+        created_at: now,
+        updated_at: now,
+        input,
+        checkpoint: Value::Null,
+        resume: Value::Null,
+        lease_token: None,
+        lease_until: 0,
+    };
+    save(db, &mut task)?;
+    Ok(task.snapshot())
+}
+
 fn handle_rpc(
     db: &Connection,
     plugin: &str,
@@ -507,90 +615,7 @@ fn handle_rpc(
 ) -> Result<Value, String> {
     expire(db)?;
     match method {
-        "tasks.submit" => {
-            let kind = field(&payload, "kind")?;
-            let key = field(&payload, "requestKey")?;
-            let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("");
-            if scope.len() > 256 {
-                return Err("Task scope is too long.".into());
-            }
-            let exclusive = payload
-                .get("exclusiveKey")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if exclusive.as_ref().is_some_and(|value| value.len() > 256) {
-                return Err("Task exclusive key is too long.".into());
-            }
-            let input = payload.get("input").cloned().unwrap_or(Value::Null);
-            let existing: Option<String> = db
-                .query_row(
-                    "SELECT id FROM tasks WHERE plugin_id=? AND request_key=?",
-                    params![plugin, key],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(err)?;
-            if let Some(id) = existing {
-                let task = load(db, plugin, &id)?;
-                if task.kind != kind
-                    || task.scope != scope
-                    || task.input != input
-                    || task.exclusive_key != exclusive
-                {
-                    return Err(
-                        "Task request key was already used with different parameters.".into(),
-                    );
-                }
-                return Ok(task.snapshot());
-            }
-            if exclusive.is_some() && exclusive_active(db, plugin, exclusive.as_deref(), None)? {
-                return Err("A task with this exclusive key is already active.".into());
-            }
-            let now = unix_timestamp();
-            let mut task = Task {
-                capability_tool: (kind == "daily.capability")
-                    .then(|| input["toolId"].as_str())
-                    .flatten()
-                    .map(str::to_owned),
-                worker_role: (kind == crate::workers::AGENT_KIND)
-                    .then(|| input.get("role").and_then(Value::as_str))
-                    .flatten()
-                    .map(str::to_owned),
-                worker_session_id: (kind == crate::workers::AGENT_KIND)
-                    .then(|| input.get("sessionId").and_then(Value::as_str))
-                    .flatten()
-                    .map(str::to_owned),
-                title: payload
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or(kind)
-                    .chars()
-                    .take(160)
-                    .collect(),
-                id: format!("task-{}", unique_stamp()),
-                plugin_id: plugin.into(),
-                kind: kind.into(),
-                scope: scope.into(),
-                request_key: key.into(),
-                exclusive_key: exclusive,
-                status: "queued".into(),
-                attempt: 0,
-                cursor: 0,
-                progress: Value::Null,
-                result: Value::Null,
-                artifact: None,
-                error: None,
-                created_at: now,
-                updated_at: now,
-                input,
-                checkpoint: Value::Null,
-                resume: Value::Null,
-                lease_token: None,
-                lease_until: 0,
-            };
-            save(db, &mut task)?;
-            Ok(task.snapshot())
-        }
+        "tasks.submit" => submit_task(db, plugin, payload, None),
         "tasks.list" => {
             let scope = payload.get("scope").and_then(Value::as_str);
             let kind = payload.get("kind").and_then(Value::as_str);
@@ -683,7 +708,8 @@ fn handle_rpc(
                         .query_row(
                             "SELECT EXISTS(
                                 SELECT 1 FROM tasks other
-                                WHERE json_extract(other.summary,'$.workerSessionId')=?1
+                                WHERE other.plugin_id=?3
+                                  AND json_extract(other.summary,'$.workerSessionId')=?1
                                   AND other.id!=?2
                                   AND (
                                     json_extract(other.summary,'$.status') IN ('running','cancelling','waiting_input')
@@ -693,7 +719,7 @@ fn handle_rpc(
                                     )
                                   )
                              )",
-                            params![worker_session, &task.id],
+                            params![worker_session, &task.id, plugin],
                             |r| r.get(0),
                         )
                         .map_err(err)?;

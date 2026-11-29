@@ -517,10 +517,16 @@ fn validate_destination(store: &AgentStore, owner: &str, call: &Call) -> Result<
     Ok(())
 }
 
-fn enqueue_task(store: &AgentStore, id: &str, owner: &str, call: &Call) -> Result<Value, String> {
-    let snapshot = store.tasks.rpc(
+fn submit_bound_capability_task(
+    store: &AgentStore,
+    id: &str,
+    owner: &str,
+    task_id: &str,
+    call: &Call,
+) -> Result<Value, String> {
+    store.tasks.submit_with_id(
         owner,
-        "tasks.submit",
+        task_id,
         json!({
             "kind": TASK_KIND,
             "title": call.tool.title,
@@ -528,16 +534,7 @@ fn enqueue_task(store: &AgentStore, id: &str, owner: &str, call: &Call) -> Resul
             "requestKey": id,
             "input": {"toolId": call.tool.id, "args": call.input, "callId": id}
         }),
-    )?;
-    store.capabilities.transaction(|db| {
-        db.execute(
-            "UPDATE capability_calls SET task=?,status='queued' WHERE id=?",
-            params![snapshot["id"].as_str(), id],
-        )
-        .map(|_| ())
-        .map_err(err)
-    })?;
-    Ok(snapshot)
+    )
 }
 
 fn queue_call(
@@ -549,21 +546,26 @@ fn queue_call(
     call: &Call,
     require_approval: bool,
 ) -> Result<Value, String> {
-    let (status, task) = store.capabilities.transaction(|db| {
-        let needs_approval = require_approval && call.tool.effect != PluginToolEffect::Read;
+    let needs_approval = require_approval && call.tool.effect != PluginToolEffect::Read;
+    let candidate_task_id = (!needs_approval).then(crate::tasks::allocate_task_id);
+    let (should_submit, status, task) = store.capabilities.transaction(|db| {
         let payload = json!(call).to_string();
-        db.execute(
-            "INSERT OR IGNORE INTO capability_calls(id,session,turn,owner,payload,status) VALUES(?,?,?,?,?,?)",
-            params![
-                id,
-                session as i64,
-                turn as i64,
-                owner,
-                payload,
-                if needs_approval { "approval" } else { "new" }
-            ],
-        )
-        .map_err(err)?;
+        let initial_status = if needs_approval { "approval" } else { "queued" };
+        let inserted = db
+            .execute(
+                "INSERT OR IGNORE INTO capability_calls(id,session,turn,owner,payload,task,status) VALUES(?,?,?,?,?,?,?)",
+                params![
+                    id,
+                    session as i64,
+                    turn as i64,
+                    owner,
+                    payload,
+                    candidate_task_id.as_deref(),
+                    initial_status
+                ],
+            )
+            .map_err(err)?
+            == 1;
         let (stored, status, task) = db
             .query_row(
                 "SELECT payload,status,task FROM capability_calls WHERE id=?",
@@ -580,10 +582,24 @@ fn queue_call(
         if stored != payload {
             return Err("This tool call was already bound to different arguments.".into());
         }
-        Ok((status, task))
+        Ok((inserted && !needs_approval, status, task))
     })?;
-    if status == "new" {
-        enqueue_task(store, id, owner, call)
+    if should_submit {
+        let task_id = task.as_deref().expect("bound task id for queued call");
+        match submit_bound_capability_task(store, id, owner, task_id, call) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) => {
+                let _ = store.capabilities.transaction(|db| {
+                    db.execute(
+                        "DELETE FROM capability_calls WHERE id=? AND task=?",
+                        params![id, task_id],
+                    )
+                    .map(|_| ())
+                    .map_err(err)
+                });
+                Err(error)
+            }
+        }
     } else {
         Ok(json!({"id": task, "status": status}))
     }
@@ -960,12 +976,13 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
         if accept {
             validate_destination(&app.store, &owner, &call)?;
         }
+        let task_id = accept.then(crate::tasks::allocate_task_id);
         app.store.capabilities.transaction(|db| {
-            let status = if accept { "new" } else { "denied" };
+            let status = if accept { "queued" } else { "denied" };
             if db
                 .execute(
-                    "UPDATE capability_calls SET status=? WHERE id=? AND status='approval'",
-                    params![status, id],
+                    "UPDATE capability_calls SET status=?,task=? WHERE id=? AND status='approval'",
+                    params![status, task_id.as_deref(), id],
                 )
                 .map_err(err)?
                 != 1
@@ -974,8 +991,19 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
             }
             Ok(())
         })?;
-        if accept {
-            enqueue_task(&app.store, id, &owner, &call)?;
+        if let Some(task_id) = task_id.as_deref() {
+            if let Err(error) = submit_bound_capability_task(&app.store, id, &owner, task_id, &call)
+            {
+                let _ = app.store.capabilities.transaction(|db| {
+                    db.execute(
+                        "UPDATE capability_calls SET status='approval',task=NULL WHERE id=? AND task=?",
+                        params![id, task_id],
+                    )
+                    .map(|_| ())
+                    .map_err(err)
+                });
+                return Err(error);
+            }
         }
         Ok(Value::Null)
     };

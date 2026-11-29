@@ -69,9 +69,9 @@ fn source(root: &Path, plugin: &str, item: &Reference) -> Result<PathBuf, String
     };
     let canonical = path
         .canonicalize()
-        .map_err(|_| "Media is offline. Relink its source file.".to_string())?;
+        .map_err(|_| "Media file is unavailable.".to_string())?;
     if !item.plugin_file && canonical != path {
-        return Err("Media source changed. Relink its source file.".into());
+        return Err("Media source changed.".into());
     }
     if !canonical.is_file() {
         return Err("Media source must be a regular file.".into());

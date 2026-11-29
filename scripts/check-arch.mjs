@@ -34,7 +34,7 @@ function walkRust(relDir) {
 }
 
 function stripTestModule(source) {
-  const idx = source.search(/^#\[cfg\(test\)\]\s+mod\s+\w+/m);
+  const idx = source.search(/^#\[cfg\(test\)\]\s+mod\s+\w+\s*\{/m);
   return idx >= 0 ? source.slice(0, idx) : source;
 }
 
@@ -322,16 +322,23 @@ function checkGovernanceRatchets() {
 
   // DEC-04: SettingsView must serve scopes on demand and ModelAuthConfigView must redact api_key
   const settingsMod = stripTestModule(readText("crates/daily-desktop-runtime/src/settings/mod.rs"));
+  const modelTypes = stripTestModule(readText("crates/daily-desktop-runtime/src/model/types.rs"));
   const settingsViewMatch = settingsMod.match(/pub struct SettingsView\s*\{([\s\S]*?)\}/);
-  if (settingsViewMatch && /\bpub\s+scopes\s*:/.test(settingsViewMatch[1])) {
+  if (!settingsViewMatch) {
+    fail("settings-redaction", "Could not locate pub struct SettingsView in settings/mod.rs");
+  } else if (/\bpub\s+scopes\s*:/.test(settingsViewMatch[1])) {
     fail("settings-redaction", "SettingsView must not embed raw scopes; use get_settings_scopes on demand");
   }
-  const modelViewMatch = settingsMod.match(/pub struct ModelConfigView\s*\{([\s\S]*?)\}/);
-  if (modelViewMatch && !modelViewMatch[1].includes("ModelAuthConfigView")) {
+  const modelViewMatch = modelTypes.match(/pub struct ModelConfigView\s*\{([\s\S]*?)\}/);
+  if (!modelViewMatch) {
+    fail("settings-redaction", "Could not locate pub struct ModelConfigView in model/types.rs");
+  } else if (!modelViewMatch[1].includes("ModelAuthConfigView")) {
     fail("settings-redaction", "ModelConfigView must expose redacted ModelAuthConfigView entries");
   }
-  const authViewMatch = settingsMod.match(/pub struct ModelAuthConfigView\s*\{([\s\S]*?)\}/);
-  if (authViewMatch && /\bpub\s+api_key\s*:/.test(authViewMatch[1])) {
+  const authViewMatch = modelTypes.match(/pub struct ModelAuthConfigView\s*\{([\s\S]*?)\}/);
+  if (!authViewMatch) {
+    fail("settings-redaction", "Could not locate pub struct ModelAuthConfigView in model/types.rs");
+  } else if (/\bpub\s+api_key\s*:/.test(authViewMatch[1])) {
     fail("settings-redaction", "ModelAuthConfigView must not expose raw api_key");
   }
 

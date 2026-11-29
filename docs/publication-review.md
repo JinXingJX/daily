@@ -11,7 +11,7 @@ no defects.
 - `daily-agent-providers` depends on Core and owns model transports. Subscription
   login support is behind its optional `login` feature.
 - `daily-desktop-runtime` owns settings, persistence, plugin validation and task
-  storage. `daily-core` remains a compatibility re-export.
+  storage.
 - Writer and Timeline are separate repositories using the host SDK. Their builds
   verify that ES modules contain no unresolved package imports, CommonJS require
   or Node environment access.

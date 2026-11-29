@@ -346,7 +346,16 @@ pub fn save_settings_file(
         return load_settings(project_root);
     }
 
-    serde_json::from_str::<SettingsDocument>(&input.content).map_err(|error| {
+    let mut raw_value =
+        serde_json::from_str::<serde_json::Value>(&input.content).map_err(|error| {
+            format!(
+                "Failed to parse {} settings JSON at {}: {error}",
+                input.scope.label(),
+                path.display()
+            )
+        })?;
+    strip_retired_antigravity_configs(&mut raw_value);
+    serde_json::from_value::<SettingsDocument>(raw_value).map_err(|error| {
         format!(
             "Failed to parse {} settings JSON at {}: {error}",
             input.scope.label(),
