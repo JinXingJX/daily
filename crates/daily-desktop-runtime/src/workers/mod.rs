@@ -2,6 +2,7 @@
 
 mod catalog;
 mod runner;
+mod store;
 #[cfg(test)]
 mod tests;
 mod threads;
@@ -10,6 +11,7 @@ pub(crate) use catalog::{directory, get_runtime, set_runtime};
 pub(crate) use runner::{
     ask_user, enqueue_message, question_schema, start_dispatcher, workspace_task,
 };
+pub(crate) use store::WorkerStore;
 pub(crate) use threads::{open_view_thread, send, session, threads};
 
 use self::threads::{find_workers, runs};
@@ -17,7 +19,6 @@ use crate::agent::{AgentStore, RunSessionTurnInput};
 use crate::capabilities::ObjectRef;
 use crate::plugins::rpc::{agent, agent_session};
 use crate::runtime::context::RuntimeContext;
-use crate::tasks::handle_rpc;
 use daily_agent_core::{AgentTool, AgentToolExecution, AgentToolResult};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -87,15 +88,7 @@ pub(crate) fn call_tool(
         "list_worker_runs" => Ok(json!(runs(store, Some(parent), None)?)),
         "cancel_worker" => {
             let task = text(&input, "taskId")?;
-            let linked: bool = store.tasks.query(|db| {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM worker_messages WHERE task=? AND parent=?)",
-                    params![task, parent as i64],
-                    |row| row.get(0),
-                )
-                .map_err(err)
-            })?;
-            if !linked {
+            if !store.workers.has_task_for_parent(task, parent)? {
                 return Err("Worker task is unavailable to this conversation.".into());
             }
             workspace_task(app, json!({"taskId":task,"action":"cancel"}))

@@ -93,7 +93,7 @@ pub(crate) fn set_runtime(store: &AgentStore, input: Value) -> Result<Value, Str
     let owner = text(&input, "owner")?;
     role_for(store, owner, PLUGIN_AGENT_ROLE)?;
     if input["runtime"].is_null() {
-        store.tasks.transaction(|db| {
+        store.workers.transaction(|db| {
             db.execute("DELETE FROM worker_runtime WHERE owner=?", [owner])
                 .map(|_| Value::Null)
                 .map_err(err)
@@ -111,7 +111,7 @@ pub(crate) fn set_runtime(store: &AgentStore, input: Value) -> Result<Value, Str
         apply_runtime_override(&state, &runtime, &mut profile)?;
         drop(state);
         let value = serde_json::to_string(&runtime).map_err(err)?;
-        store.tasks.transaction(|db| db.execute(
+        store.workers.transaction(|db| db.execute(
             "INSERT INTO worker_runtime(owner,config) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET config=excluded.config",
             params![owner, value],
         ).map(|_| Value::Null).map_err(err))
@@ -121,7 +121,7 @@ pub(crate) fn set_runtime(store: &AgentStore, input: Value) -> Result<Value, Str
 pub(crate) fn get_runtime(store: &AgentStore, input: Value) -> Result<Value, String> {
     let owner = text(&input, "owner")?;
     role_for(store, owner, PLUGIN_AGENT_ROLE)?;
-    store.tasks.query(|db| {
+    store.workers.query(|db| {
         db.query_row(
             "SELECT config FROM worker_runtime WHERE owner=?",
             [owner],
@@ -188,7 +188,7 @@ pub(super) fn worker_profile(
     parent: Option<u64>,
 ) -> Result<crate::agent::AgentAppConfig, String> {
     let runtime = store
-        .tasks
+        .workers
         .query(|db| {
             db.query_row(
                 "SELECT config FROM worker_runtime WHERE owner=?",

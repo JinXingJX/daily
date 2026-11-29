@@ -1,18 +1,208 @@
 use crate::agent::{AgentStore, ResumeRunInput, TurnStatus};
+use crate::db::{legacy_table_exists, migrate_from_legacy_sqlite, open_workspace_sqlite};
 use crate::fs_utils::sandbox::is_safe_nonempty_relative_path;
 use crate::plugins::{PluginContributions, PluginToolContribution, PluginToolEffect};
 use crate::runtime::context::RuntimeContext;
-use crate::tasks::handle_rpc;
 use daily_agent_core::{AgentAsyncToolPending, AgentTool, AgentToolExecution, AgentToolResult};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const TASK_KIND: &str = "daily.capability";
+const LEGACY_TASKS_DB: &str = ".daily/tasks.sqlite3";
+const CAPABILITIES_DB_PATH: &str = ".daily/capabilities.sqlite3";
+const SCHEMA_VERSION: i64 = 1;
 static NEXT_MCP_CALL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug)]
+pub(crate) struct CapabilityCallRef {
+    pub(crate) id: String,
+    pub(crate) session: u64,
+    pub(crate) turn: u64,
+    pub(crate) owner: String,
+    pub(crate) status: String,
+    pub(crate) task: Option<String>,
+    pub(crate) delivered: bool,
+}
+
+pub(crate) struct CapabilityStore {
+    conn: Mutex<Connection>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl CapabilityStore {
+    pub(crate) fn open(root: &Path) -> Result<Self, String> {
+        let mut connection = open_workspace_sqlite(root, CAPABILITIES_DB_PATH, true)?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS capability_calls (
+               id TEXT PRIMARY KEY, session INTEGER NOT NULL, turn INTEGER NOT NULL,
+               owner TEXT NOT NULL, payload TEXT NOT NULL, task TEXT,
+               status TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS capability_session ON capability_calls(session, turn);
+             CREATE TABLE IF NOT EXISTS capability_focus (
+               session INTEGER PRIMARY KEY, object TEXT NOT NULL, after_turn INTEGER NOT NULL, updated INTEGER NOT NULL);",
+            )
+            .map_err(err)?;
+
+        migrate_from_legacy_sqlite(
+            &mut connection,
+            root,
+            LEGACY_TASKS_DB,
+            SCHEMA_VERSION,
+            "Capability storage",
+            |tx| {
+                if legacy_table_exists(tx, "capability_calls")? {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO main.capability_calls(rowid,id,session,turn,owner,payload,task,status,delivered)
+                         SELECT rowid,id,session,turn,owner,payload,task,status,delivered FROM legacy.capability_calls",
+                        [],
+                    )
+                    .map_err(err)?;
+                }
+                if legacy_table_exists(tx, "capability_focus")? {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO main.capability_focus(session,object,after_turn,updated)
+                         SELECT session,object,after_turn,updated FROM legacy.capability_focus",
+                        [],
+                    )
+                    .map_err(err)?;
+                }
+                Ok(())
+            },
+        )?;
+
+        Ok(Self {
+            conn: Mutex::new(connection),
+            notify: Arc::new(tokio::sync::Notify::new()),
+        })
+    }
+
+    pub(crate) fn notify_handle(&self) -> Arc<tokio::sync::Notify> {
+        self.notify.clone()
+    }
+
+    fn query<T>(&self, action: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        let connection = self
+            .conn
+            .lock()
+            .map_err(|_| "Capability storage is unavailable.")?;
+        action(&connection)
+    }
+
+    fn transaction<T>(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let result = {
+            let mut connection = self
+                .conn
+                .lock()
+                .map_err(|_| "Capability storage is unavailable.")?;
+            let tx = connection.transaction().map_err(err)?;
+            let result = action(&tx)?;
+            tx.commit().map_err(err)?;
+            result
+        };
+        self.notify.notify_waiters();
+        Ok(result)
+    }
+
+    pub(crate) fn pending_calls_for_turn(
+        &self,
+        session: u64,
+        turn: u64,
+    ) -> Result<Vec<(String, String, Option<String>)>, String> {
+        self.query(|db| {
+            let mut stmt = db
+                .prepare(
+                    "SELECT id, status, task FROM capability_calls
+                     WHERE session=? AND turn=? AND delivered=0
+                     ORDER BY rowid",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![session as i64, turn as i64], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .map_err(err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(err)
+        })
+    }
+
+    pub(crate) fn calls_for_turns(
+        &self,
+        turns: &[(u64, u64)],
+    ) -> Result<Vec<CapabilityCallRef>, String> {
+        if turns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let turn_set: BTreeSet<(u64, u64)> = turns.iter().copied().collect();
+        let sessions: Vec<i64> = turn_set
+            .iter()
+            .map(|(session, _)| *session as i64)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.query(|db| {
+            let mut out = Vec::new();
+            for chunk in sessions.chunks(200) {
+                let placeholders = vec!["?"; chunk.len()].join(",");
+                let sql = format!(
+                    "SELECT rowid, id, session, turn, owner, status, task, delivered
+                     FROM capability_calls
+                     WHERE session IN ({placeholders})
+                     ORDER BY rowid DESC"
+                );
+                let mut stmt = db.prepare(&sql).map_err(err)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            CapabilityCallRef {
+                                id: row.get(1)?,
+                                session: row.get::<_, i64>(2)? as u64,
+                                turn: row.get::<_, i64>(3)? as u64,
+                                owner: row.get(4)?,
+                                status: row.get(5)?,
+                                task: row.get(6)?,
+                                delivered: row.get::<_, i64>(7)? != 0,
+                            },
+                        ))
+                    })
+                    .map_err(err)?;
+                for row in rows {
+                    let (rowid, call) = row.map_err(err)?;
+                    if turn_set.contains(&(call.session, call.turn)) {
+                        out.push((rowid, call));
+                    }
+                }
+            }
+            out.sort_by_key(|left| std::cmp::Reverse(left.0));
+            Ok(out.into_iter().map(|(_, call)| call).collect())
+        })
+    }
+
+    pub(crate) fn has_task_for_session(&self, task_id: &str, session: u64) -> Result<bool, String> {
+        self.query(|db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM capability_calls WHERE task=? AND session=?)",
+                params![task_id, session as i64],
+                |row| row.get(0),
+            )
+            .map_err(err)
+        })
+    }
+}
 
 /// Execution origin of a persisted capability call, decoded from its durable ID format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,7 +444,7 @@ pub(crate) fn verify_claim(store: &AgentStore, owner: &str, claim: &Value) -> Re
     let task = claim["task"]["id"]
         .as_str()
         .ok_or("The capability task is missing.")?;
-    let payload: String = store.tasks.query(|db| {
+    let payload: String = store.capabilities.query(|db| {
         db.query_row(
             "SELECT payload FROM capability_calls WHERE id=? AND owner=? AND task=?",
             params![id, owner, task],
@@ -327,21 +517,26 @@ fn validate_destination(store: &AgentStore, owner: &str, call: &Call) -> Result<
     Ok(())
 }
 
-fn enqueue(db: &Connection, id: &str, owner: &str, call: &Call) -> Result<Value, String> {
-    let snapshot = handle_rpc(
-        db,
+fn enqueue_task(store: &AgentStore, id: &str, owner: &str, call: &Call) -> Result<Value, String> {
+    let snapshot = store.tasks.rpc(
         owner,
         "tasks.submit",
         json!({
-            "kind":TASK_KIND, "title":call.tool.title, "scope":call.target.as_ref().map(|target| &target.id),
-            "requestKey":id, "input":{"toolId":call.tool.id,"args":call.input,"callId":id}
+            "kind": TASK_KIND,
+            "title": call.tool.title,
+            "scope": call.target.as_ref().map(|target| &target.id),
+            "requestKey": id,
+            "input": {"toolId": call.tool.id, "args": call.input, "callId": id}
         }),
     )?;
-    db.execute(
-        "UPDATE capability_calls SET task=?,status='queued' WHERE id=?",
-        params![snapshot["id"].as_str(), id],
-    )
-    .map_err(err)?;
+    store.capabilities.transaction(|db| {
+        db.execute(
+            "UPDATE capability_calls SET task=?,status='queued' WHERE id=?",
+            params![snapshot["id"].as_str(), id],
+        )
+        .map(|_| ())
+        .map_err(err)
+    })?;
     Ok(snapshot)
 }
 
@@ -354,19 +549,44 @@ fn queue_call(
     call: &Call,
     require_approval: bool,
 ) -> Result<Value, String> {
-    store.tasks.transaction(|db| {
+    let (status, task) = store.capabilities.transaction(|db| {
         let needs_approval = require_approval && call.tool.effect != PluginToolEffect::Read;
         let payload = json!(call).to_string();
-        db.execute("INSERT OR IGNORE INTO capability_calls(id,session,turn,owner,payload,status) VALUES(?,?,?,?,?,?)",
-            params![id, session as i64, turn as i64, owner, payload, if needs_approval { "approval" } else { "new" }]).map_err(err)?;
-        let (stored, status, task) = db.query_row(
-            "SELECT payload,status,task FROM capability_calls WHERE id=?", [id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
-        ).map_err(err)?;
-        if stored != payload { return Err("This tool call was already bound to different arguments.".into()); }
-        if status == "new" { enqueue(db, id, owner, call) }
-        else { Ok(json!({"id":task,"status":status})) }
-    })
+        db.execute(
+            "INSERT OR IGNORE INTO capability_calls(id,session,turn,owner,payload,status) VALUES(?,?,?,?,?,?)",
+            params![
+                id,
+                session as i64,
+                turn as i64,
+                owner,
+                payload,
+                if needs_approval { "approval" } else { "new" }
+            ],
+        )
+        .map_err(err)?;
+        let (stored, status, task) = db
+            .query_row(
+                "SELECT payload,status,task FROM capability_calls WHERE id=?",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .map_err(err)?;
+        if stored != payload {
+            return Err("This tool call was already bound to different arguments.".into());
+        }
+        Ok((status, task))
+    })?;
+    if status == "new" {
+        enqueue_task(store, id, owner, call)
+    } else {
+        Ok(json!({"id": task, "status": status}))
+    }
 }
 
 struct CallScope<'a> {
@@ -550,61 +770,164 @@ pub(crate) fn runs(store: &AgentStore, input: Value) -> Result<Value, String> {
             let view = plugin.contributes.views.into_iter().next()?;
             plugin.enabled.then_some((plugin.identifier, view.id))
         })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    store.tasks.query(|db| {
-        let mut query = db.prepare(
-            "SELECT c.id,CASE WHEN c.session=?1 THEN c.turn ELSE COALESCE(m.origin_turn,0) END,c.owner,c.payload,c.status,t.summary,c.session!=?1 FROM capability_calls c
-             LEFT JOIN tasks t ON c.task=t.id
-             LEFT JOIN worker_agent_turns a ON a.session=c.session AND a.turn=c.turn
-             LEFT JOIN worker_messages m ON m.rowid=a.message
-             WHERE (c.session=?1 OR m.parent=?1) AND json_extract(c.payload,'$.tool.effect')!='read'
-             ORDER BY c.rowid DESC LIMIT 100")
-            .map_err(err)?;
-        let records = query.query_map([session as i64], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,
-            r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,bool>(6)?))).map_err(err)?;
-        let mut cards = Vec::new();
-        for record in records {
-            let (id, turn_id, owner, payload, status, task, delegated) = record.map_err(err)?;
-            let call = decode_call(&payload)?;
-            let task: Value = task.as_deref().map(serde_json::from_str).transpose().map_err(err)?.unwrap_or_default();
-            let workbench = if call.tool.effect == PluginToolEffect::Workflow && task["artifact"].is_null() {
-                views.get(&owner).zip(call.target.as_ref()).map(|(view, object)| json!({
-                    "viewId":view, "target":{"kind":object.kind,"id":object.id}, "title":call.tool.title
-                }))
-            } else { None };
-            let workflow_input = if status == "approval" && call.tool.effect == PluginToolEffect::Workflow {
-                call.input.as_object().cloned().map(|mut fields| {
-                    fields.remove("target");
-                    fields
-                }).filter(|fields| !fields.is_empty())
-            } else { None };
-            cards.push(json!({"id":id,"turnId":turn_id,"pluginId":owner,"title":call.tool.title,"target":call.target,
-                "delegated":delegated,"workflowInput":workflow_input,
-                "status":task["status"].as_str().unwrap_or(&status),"taskId":task["id"],"artifact":task["artifact"],
-                "progress":task["progress"],"result":task["result"],"error":task["error"],"workbench":workbench}));
+        .collect::<BTreeMap<_, _>>();
+    let delegated_turns = store.workers.delegated_turns_for_parent(session)?;
+    let mut query_sessions: Vec<i64> = delegated_turns
+        .keys()
+        .map(|(worker_session, _)| *worker_session)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !query_sessions.contains(&(session as i64)) {
+        query_sessions.push(session as i64);
+    }
+
+    let mut records = store.capabilities.query(|db| {
+        let mut out = Vec::new();
+        for chunk in query_sessions.chunks(200) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT rowid, id, session, turn, owner, payload, status, task
+                 FROM capability_calls
+                 WHERE session IN ({placeholders})
+                   AND json_extract(payload,'$.tool.effect')!='read'
+                 ORDER BY rowid DESC"
+            );
+            let mut query = db.prepare(&sql).map_err(err)?;
+            let rows = query
+                .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                    ))
+                })
+                .map_err(err)?;
+            for row in rows {
+                let (rowid, id, call_session, call_turn, owner, payload, status, task) =
+                    row.map_err(err)?;
+                if call_session == session as i64
+                    || delegated_turns.contains_key(&(call_session, call_turn))
+                {
+                    out.push((
+                        rowid,
+                        id,
+                        call_session,
+                        call_turn,
+                        owner,
+                        payload,
+                        status,
+                        task,
+                    ));
+                }
+            }
         }
-        Ok(cards)
-    }).map(|cards| json!({"runs":cards,"object":last_object(store, session)}))
+        Ok(out)
+    })?;
+    records.sort_by_key(|left| std::cmp::Reverse(left.0));
+    records.truncate(100);
+
+    let task_ids = records
+        .iter()
+        .filter_map(|(_, _, _, _, _, _, _, task)| task.clone())
+        .collect::<Vec<_>>();
+    let summaries = store.tasks.summaries_by_ids(&task_ids)?;
+
+    let mut cards = Vec::new();
+    for (_, id, call_session, call_turn, owner, payload, status, task_id) in records {
+        let call = decode_call(&payload)?;
+        let turn_id = if call_session == session as i64 {
+            call_turn
+        } else {
+            *delegated_turns
+                .get(&(call_session, call_turn))
+                .unwrap_or(&0)
+        };
+        let delegated = call_session != session as i64;
+        let task = task_id
+            .as_deref()
+            .and_then(|tid| summaries.get(tid))
+            .map(|meta| meta.summary.clone())
+            .unwrap_or_default();
+        let workbench =
+            if call.tool.effect == PluginToolEffect::Workflow && task["artifact"].is_null() {
+                views
+                    .get(&owner)
+                    .zip(call.target.as_ref())
+                    .map(|(view, object)| {
+                        json!({
+                            "viewId": view,
+                            "target": {"kind": object.kind, "id": object.id},
+                            "title": call.tool.title
+                        })
+                    })
+            } else {
+                None
+            };
+        let workflow_input =
+            if status == "approval" && call.tool.effect == PluginToolEffect::Workflow {
+                call.input
+                    .as_object()
+                    .cloned()
+                    .map(|mut fields| {
+                        fields.remove("target");
+                        fields
+                    })
+                    .filter(|fields| !fields.is_empty())
+            } else {
+                None
+            };
+        cards.push(json!({
+            "id": id,
+            "turnId": turn_id,
+            "pluginId": owner,
+            "title": call.tool.title,
+            "target": call.target,
+            "delegated": delegated,
+            "workflowInput": workflow_input,
+            "status": task["status"].as_str().unwrap_or(&status),
+            "taskId": task["id"],
+            "artifact": task["artifact"],
+            "progress": task["progress"],
+            "result": task["result"],
+            "error": task["error"],
+            "workbench": workbench
+        }));
+    }
+    Ok(json!({"runs": cards, "object": last_object(store, session)}))
 }
 
 pub(crate) fn cancel_worker_calls(store: &AgentStore, session: u64) -> Result<(), String> {
-    store.tasks.transaction(|db| {
-        db.execute("UPDATE worker_questions SET delivered=1 WHERE session=? AND delivered=0",
-            [session as i64]).map_err(err)?;
+    store.workers.mark_questions_delivered(session)?;
+    let tasks = store.capabilities.transaction(|db| {
         db.execute(
             "UPDATE capability_calls SET status='denied',delivered=1 WHERE session=? AND status='approval'",
             [session as i64],
-        ).map_err(err)?;
-        let mut query = db.prepare(
-            "SELECT owner,task FROM capability_calls WHERE session=? AND task IS NOT NULL AND delivered=0"
-        ).map_err(err)?;
-        let tasks = query.query_map([session as i64], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?)))
-            .map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
-        for (owner, task) in tasks {
-            handle_rpc(db, &owner, "tasks.cancel", json!({"taskId":task}))?;
-        }
-        Ok(())
-    })
+        )
+        .map_err(err)?;
+        let mut query = db
+            .prepare(
+                "SELECT owner,task FROM capability_calls WHERE session=? AND task IS NOT NULL AND delivered=0",
+            )
+            .map_err(err)?;
+        let rows = query
+            .query_map([session as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
+    })?;
+    for (owner, task) in tasks {
+        store
+            .tasks
+            .rpc(&owner, "tasks.cancel", json!({"taskId": task}))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String> {
@@ -612,7 +935,7 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
     let accept = input["allow"]
         .as_bool()
         .ok_or("Choose whether to authorize the tool.")?;
-    let (session, turn, owner, payload, status) = app.store.tasks.query(|db| {
+    let (session, turn, owner, payload, status) = app.store.capabilities.query(|db| {
         db.query_row(
             "SELECT session,turn,owner,payload,status FROM capability_calls WHERE id=?",
             [id],
@@ -637,7 +960,7 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
         if accept {
             validate_destination(&app.store, &owner, &call)?;
         }
-        app.store.tasks.transaction(|db| {
+        app.store.capabilities.transaction(|db| {
             let status = if accept { "new" } else { "denied" };
             if db
                 .execute(
@@ -649,11 +972,12 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
             {
                 return Err("The tool authorization was already handled.".into());
             }
-            if accept {
-                enqueue(db, id, &owner, &call)?;
-            }
-            Ok(Value::Null)
-        })
+            Ok(())
+        })?;
+        if accept {
+            enqueue_task(&app.store, id, &owner, &call)?;
+        }
+        Ok(Value::Null)
     };
     let out = match CallOrigin::from_call_id(id) {
         CallOrigin::McpWorker => {
@@ -688,12 +1012,16 @@ pub(crate) fn decide(app: &RuntimeContext, input: Value) -> Result<Value, String
 }
 
 fn worker_call_is_active(store: &AgentStore, session: i64, turn: i64) -> Result<bool, String> {
-    store.tasks.query(|db| db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM worker_agent_turns a JOIN worker_messages m ON m.rowid=a.message
-         JOIN tasks t ON t.id=m.task WHERE a.session=? AND a.turn=?
-         AND json_extract(t.summary,'$.status') IN ('running','waiting_input','interrupted'))",
-        params![session, turn], |row| row.get(0),
-    ).map_err(err))
+    let Some(task_id) = store.workers.task_for_agent_turn(session, turn)? else {
+        return Ok(false);
+    };
+    Ok(store
+        .tasks
+        .get_summary(&task_id)?
+        .and_then(|summary| summary["status"].as_str().map(str::to_owned))
+        .is_some_and(|status| {
+            matches!(status.as_str(), "running" | "waiting_input" | "interrupted")
+        }))
 }
 
 pub(crate) fn respond(app: &RuntimeContext, input: Value) -> Result<Value, String> {
@@ -702,31 +1030,29 @@ pub(crate) fn respond(app: &RuntimeContext, input: Value) -> Result<Value, Strin
         .as_str()
         .filter(|text| !text.trim().is_empty() && text.len() <= 64 * 1024)
         .ok_or("Enter a reply.")?;
-    let (session, result) = app.store.tasks.transaction(|db| {
-        let (session, owner, task): (i64, String, String) = db
-            .query_row(
-                "SELECT session,owner,task FROM capability_calls WHERE id=?",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(err)?;
-        let current = handle_rpc(db, &owner, "tasks.get", json!({"taskId":task}))?;
-        if matches!(
-            current["result"]["reason"].as_str(),
-            Some("external" | "configuration" | "budget" | "project_changed")
-        ) {
-            return Err(
-                "Open the plugin workbench to provide the required files or settings.".into(),
-            );
-        }
-        let resumed = handle_rpc(
-            db,
-            &owner,
-            "tasks.resume",
-            json!({"taskId":task,"input":{"result":message}}),
-        )?;
-        Ok((session, resumed))
+    let (session, owner, task): (i64, String, String) = app.store.capabilities.query(|db| {
+        db.query_row(
+            "SELECT session,owner,task FROM capability_calls WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(err)
     })?;
+    let current = app
+        .store
+        .tasks
+        .rpc(&owner, "tasks.get", json!({"taskId": task}))?;
+    if matches!(
+        current["result"]["reason"].as_str(),
+        Some("external" | "configuration" | "budget" | "project_changed")
+    ) {
+        return Err("Open the plugin workbench to provide the required files or settings.".into());
+    }
+    let result = app.store.tasks.rpc(
+        &owner,
+        "tasks.resume",
+        json!({"taskId": task, "input": {"result": message}}),
+    )?;
     let _ = app.emit(
         daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
         json!({"sessionId": session}),
@@ -801,11 +1127,15 @@ pub(crate) async fn await_mcp_call_result(
 ) -> Result<Value, String> {
     let store = &app.store;
     let mut closed = scope.closed.subscribe();
-    let notify = store.tasks.notify_handle();
+    let task_notify = store.tasks.notify_handle();
+    let cap_notify = store.capabilities.notify_handle();
     loop {
-        let task_notified = notify.notified();
+        let task_notified = task_notify.notified();
+        let cap_notified = cap_notify.notified();
         tokio::pin!(task_notified);
+        tokio::pin!(cap_notified);
         task_notified.as_mut().enable();
+        cap_notified.as_mut().enable();
         if *closed.borrow() || *cancelled.borrow() {
             if CallOrigin::from_call_id(call_id) != CallOrigin::McpWorker {
                 cancel_mcp_call(app, session_id, call_id)?;
@@ -813,28 +1143,27 @@ pub(crate) async fn await_mcp_call_result(
             return Err("Tool call cancelled.".into());
         }
 
-        let row: Option<(String, String, String, Option<String>, String)> =
-            store.tasks.query(|db| {
+        let row: Option<(String, String, String, Option<String>)> =
+            store.capabilities.query(|db| {
                 db.query_row(
-                    "SELECT c.owner,c.payload,c.status,c.task,COALESCE(json_extract(t.summary,'$.status'),'')
-                     FROM capability_calls c LEFT JOIN tasks t ON c.task=t.id WHERE c.id=? AND c.session=?",
+                    "SELECT owner,payload,status,task FROM capability_calls WHERE id=? AND session=?",
                     params![call_id, session_id as i64],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                        ))
-                    },
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
                 .map_err(err)
             })?;
 
-        let Some((owner, payload, status, task_id, task_status)) = row else {
+        let Some((owner, payload, status, task_id)) = row else {
             return Err("Capability call record disappeared.".into());
+        };
+        let task_status = match task_id.as_deref() {
+            Some(tid) => store
+                .tasks
+                .get_summary(tid)?
+                .and_then(|summary| summary["status"].as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            None => String::new(),
         };
         let call = decode_call(&payload)?;
 
@@ -922,13 +1251,14 @@ pub(crate) async fn await_mcp_call_result(
             _ = closed.wait_for(|value| *value) => {}
             _ = cancelled.wait_for(|value| *value) => {}
             _ = task_notified => {}
+            _ = cap_notified => {}
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
         }
     }
 }
 
 fn cancel_mcp_call(app: &RuntimeContext, session_id: u64, call_id: &str) -> Result<(), String> {
-    app.store.tasks.transaction(|db| {
+    let cancel_target = app.store.capabilities.transaction(|db| {
         let (owner, payload, task): (String, String, Option<String>) = db
             .query_row(
                 "SELECT owner,payload,task FROM capability_calls WHERE id=? AND session=?",
@@ -936,19 +1266,25 @@ fn cancel_mcp_call(app: &RuntimeContext, session_id: u64, call_id: &str) -> Resu
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(err)?;
-        if let Some(task) = task {
-            if decode_call(&payload)?.tool.effect != PluginToolEffect::Workflow {
-                handle_rpc(db, &owner, "tasks.cancel", json!({"taskId": task}))?;
+        let cancel_target = match task {
+            Some(task) if decode_call(&payload)?.tool.effect != PluginToolEffect::Workflow => {
+                Some((owner, task))
             }
-        }
+            _ => None,
+        };
         db.execute(
             "UPDATE capability_calls SET delivered=1,
                 status=CASE WHEN status='approval' THEN 'cancelled' ELSE status END WHERE id=?",
             [call_id],
         )
         .map_err(err)?;
-        Ok(())
+        Ok(cancel_target)
     })?;
+    if let Some((owner, task)) = cancel_target {
+        app.store
+            .tasks
+            .rpc(&owner, "tasks.cancel", json!({"taskId": task}))?;
+    }
     let _ = app.emit(
         daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
         json!({"sessionId": session_id}),
@@ -968,44 +1304,65 @@ pub(crate) fn get_task_status(
         .map_err(err)?
         .plugins
         .prompt_manifests(allowed_plugins);
-    store.tasks.query(|db| {
-        let owner: Option<String> = db
-            .query_row(
-                "SELECT t.plugin_id FROM tasks t WHERE t.id=?1 AND (
-                EXISTS(SELECT 1 FROM capability_calls c WHERE c.task=t.id AND c.session=?2)
-                OR EXISTS(SELECT 1 FROM worker_messages w WHERE w.task=t.id AND w.parent=?2)
-            )",
-                params![task_id, session as i64],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err)?;
-        let owner = owner
-            .filter(|owner| mounted.iter().any(|plugin| &plugin.identifier == owner))
-            .ok_or("Task is unavailable.")?;
-        let task = handle_rpc(db, &owner, "tasks.get", json!({"taskId":task_id}))?;
-        if task.to_string().len() > crate::limits::MAX_ASYNC_TOOL_RESULT_BYTES {
-            return Err(
-                "The task result is too large. Open the plugin workbench for details.".into(),
-            );
-        }
-        Ok(task)
-    })
+    let visible = store.capabilities.has_task_for_session(task_id, session)?
+        || store.workers.has_task_for_parent(task_id, session)?;
+    if !visible {
+        return Err("Task is unavailable.".into());
+    }
+    let owner = store
+        .tasks
+        .get_owner(task_id)?
+        .filter(|owner| mounted.iter().any(|plugin| &plugin.identifier == owner))
+        .ok_or("Task is unavailable.")?;
+    let task = store
+        .tasks
+        .rpc(&owner, "tasks.get", json!({"taskId": task_id}))?;
+    if task.to_string().len() > crate::limits::MAX_ASYNC_TOOL_RESULT_BYTES {
+        return Err("The task result is too large. Open the plugin workbench for details.".into());
+    }
+    Ok(task)
 }
 
 pub(crate) fn deliver(app: &RuntimeContext) -> Result<(), String> {
-    let results = app.store.tasks.query(|db| {
-        let mut query = db.prepare(
-            "SELECT c.id,c.session,c.turn,c.owner,c.payload,c.status,c.task,COALESCE(json_extract(t.summary,'$.status'),'')
-             FROM capability_calls c LEFT JOIN tasks t ON c.task=t.id
-             WHERE c.delivered=0 AND (c.id NOT LIKE 'mcp-%' OR c.id LIKE 'mcp-worker-%')
-             ORDER BY c.rowid DESC LIMIT 100"
-        ).map_err(err)?;
-        let rows = query.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,
-            r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,String>(7)?))).map_err(err)?;
-        rows.collect::<Result<Vec<_>,_>>().map_err(err)
+    let raw_results = app.store.capabilities.query(|db| {
+        let mut query = db
+            .prepare(
+                "SELECT id,session,turn,owner,payload,status,task
+                 FROM capability_calls
+                 WHERE delivered=0 AND (id NOT LIKE 'mcp-%' OR id LIKE 'mcp-worker-%')
+                 ORDER BY rowid DESC LIMIT 100",
+            )
+            .map_err(err)?;
+        let rows = query
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })
+            .map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
     })?;
-    for (id, session, turn, owner, payload, status, task_id, task_status) in results {
+    if raw_results.is_empty() {
+        return Ok(());
+    }
+    let task_ids = raw_results
+        .iter()
+        .filter_map(|(_, _, _, _, _, _, task)| task.clone())
+        .collect::<Vec<_>>();
+    let summaries = app.store.tasks.summaries_by_ids(&task_ids)?;
+
+    for (id, session, turn, owner, payload, status, task_id) in raw_results {
+        let task_status = task_id
+            .as_deref()
+            .and_then(|tid| summaries.get(tid))
+            .map(|meta| meta.status.as_str())
+            .unwrap_or("");
         let call = decode_call(&payload)?;
         if !awaiting(&app.store, session as u64, turn as u64, &id) {
             if call.tool.effect == PluginToolEffect::Workflow && task_id.is_some() {
@@ -1040,7 +1397,7 @@ pub(crate) fn deliver(app: &RuntimeContext) -> Result<(), String> {
         } else if call.tool.effect == PluginToolEffect::Workflow && task_id.is_some() {
             (true, json!({"status":"queued","taskId":task_id}))
         } else if matches!(
-            task_status.as_str(),
+            task_status,
             "completed" | "failed" | "cancelled" | "interrupted"
         ) {
             if task_status == "interrupted" && call.tool.effect != PluginToolEffect::Read {
@@ -1096,7 +1453,7 @@ pub(crate) fn reattach(
     turn: u64,
     id: &str,
 ) -> Result<bool, String> {
-    store.tasks.transaction(|db| {
+    store.capabilities.transaction(|db| {
         db.execute(
             "UPDATE capability_calls SET delivered=0 WHERE id=? AND session=? AND turn=?",
             params![id, session as i64, turn as i64],
@@ -1107,7 +1464,7 @@ pub(crate) fn reattach(
 }
 
 fn mark_delivered(store: &AgentStore, id: &str) -> Result<(), String> {
-    store.tasks.transaction(|db| {
+    store.capabilities.transaction(|db| {
         db.execute("UPDATE capability_calls SET delivered=1 WHERE id=?", [id])
             .map(|_| ())
             .map_err(err)
@@ -1115,24 +1472,59 @@ fn mark_delivered(store: &AgentStore, id: &str) -> Result<(), String> {
 }
 
 pub(crate) fn last_object(store: &AgentStore, session: u64) -> Option<ObjectRef> {
-    store.tasks.query(|db| {
-        let focus: Option<(String, i64)> = db.query_row(
-            "SELECT object,after_turn FROM capability_focus WHERE session=?", [session as i64], |r| Ok((r.get(0)?,r.get(1)?))
-        ).optional().map_err(err)?;
-        let after_turn = focus.as_ref().map_or(0, |(_, turn)| *turn);
-        let result: Option<(String, String)> = db.query_row(
-            "SELECT c.owner,json_extract(t.summary,'$.artifact.target') FROM capability_calls c
-             JOIN tasks t ON c.task=t.id WHERE c.session=? AND json_extract(t.summary,'$.artifact.target') IS NOT NULL
-             AND c.turn>? AND json_extract(c.payload,'$.tool.effect') IN ('write','proposal')
-             AND json_extract(t.summary,'$.artifact.target.kind') != 'proposal'
-             ORDER BY c.turn DESC,c.rowid DESC LIMIT 1", params![session as i64, after_turn], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
-        if let Some((owner, target)) = result {
-            let mut reference: Value = serde_json::from_str(&target).map_err(err)?;
-            reference["pluginId"] = json!(owner);
-            return serde_json::from_value(reference).map_err(err);
+    let (focus, candidates) = store
+        .capabilities
+        .query(|db| {
+            let focus: Option<(String, i64)> = db
+                .query_row(
+                    "SELECT object,after_turn FROM capability_focus WHERE session=?",
+                    [session as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(err)?;
+            let after_turn = focus.as_ref().map_or(0, |(_, turn)| *turn);
+            let mut stmt = db
+                .prepare(
+                    "SELECT owner, task FROM capability_calls
+                     WHERE session=? AND turn>? AND task IS NOT NULL
+                       AND json_extract(payload,'$.tool.effect') IN ('write','proposal')
+                     ORDER BY turn DESC, rowid DESC LIMIT 100",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![session as i64, after_turn], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(err)?;
+            let candidates = rows.collect::<Result<Vec<_>, _>>().map_err(err)?;
+            Ok((focus, candidates))
+        })
+        .ok()?;
+    if !candidates.is_empty() {
+        let task_ids = candidates
+            .iter()
+            .map(|(_, task)| task.clone())
+            .collect::<Vec<_>>();
+        if let Ok(summaries) = store.tasks.summaries_by_ids(&task_ids) {
+            for (owner, task_id) in candidates {
+                if let Some(target) = summaries
+                    .get(&task_id)
+                    .and_then(|meta| meta.summary.pointer("/artifact/target"))
+                    .filter(|target| !target.is_null() && target["kind"] != "proposal")
+                {
+                    let mut reference = target.clone();
+                    reference["pluginId"] = json!(owner);
+                    if let Ok(parsed) = serde_json::from_value(reference) {
+                        return Some(parsed);
+                    }
+                }
+            }
         }
-        focus.map(|(object, _)| serde_json::from_str::<Option<ObjectRef>>(&object).map_err(err)).transpose().map(Option::flatten)
-    }).ok().flatten()
+    }
+    focus
+        .and_then(|(object, _)| serde_json::from_str::<Option<ObjectRef>>(&object).ok())
+        .flatten()
 }
 
 fn validated_ref(store: &AgentStore, value: &Value) -> Result<ObjectRef, String> {
@@ -1169,29 +1561,77 @@ pub(crate) fn set_focus(app: &RuntimeContext, input: Value) -> Result<Value, Str
         let session = state.session(session_id).ok_or("Conversation not found.")?;
         session.turns.last().map_or(0, |turn| turn.id)
     };
-    let object = store.tasks.transaction(|db| {
-        db.execute("INSERT INTO capability_focus VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET object=excluded.object,after_turn=excluded.after_turn,updated=excluded.updated",
-            params![session_id as i64, json!(object).to_string(), after as i64, crate::util::unix_timestamp() as i64]).map_err(err)?;
+    let object = store.capabilities.transaction(|db| {
+        db.execute(
+            "INSERT INTO capability_focus VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET object=excluded.object,after_turn=excluded.after_turn,updated=excluded.updated",
+            params![
+                session_id as i64,
+                json!(object).to_string(),
+                after as i64,
+                crate::util::unix_timestamp() as i64
+            ],
+        )
+        .map_err(err)?;
         Ok(json!(object))
     })?;
     let _ = app.emit(
         daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
-        json!({"sessionId":session_id}),
+        json!({"sessionId": session_id}),
     );
     Ok(object)
 }
 
 pub(crate) fn conversation(store: &AgentStore, input: Value) -> Result<Value, String> {
     let object = validated_ref(store, &input["object"])?;
-    let sessions = store.tasks.query(|db| {
-        let mut statement = db.prepare("SELECT session FROM (
-            SELECT session,updated AS touched FROM capability_focus WHERE object=?
-            UNION ALL SELECT c.session,json_extract(t.summary,'$.updatedAt') FROM capability_calls c JOIN tasks t ON c.task=t.id
-            WHERE c.owner=? AND json_extract(t.summary,'$.artifact.target.kind')=? AND json_extract(t.summary,'$.artifact.target.id')=?
-        ) ORDER BY touched DESC LIMIT 30").map_err(err)?;
-        let rows = statement.query_map(params![json!(object).to_string(), object.plugin_id, object.kind, object.id], |r| r.get::<_,i64>(0)).map_err(err)?;
-        rows.collect::<Result<Vec<_>,_>>().map_err(err)
+    let object_json = json!(object).to_string();
+    let artifact_tasks =
+        store
+            .tasks
+            .artifact_matches(&object.plugin_id, &object.kind, &object.id)?;
+    let task_ids = artifact_tasks.keys().cloned().collect::<Vec<_>>();
+    let mut touched_sessions: Vec<(i64, i64)> = store.capabilities.query(|db| {
+        let mut results = Vec::new();
+        let mut focus_stmt = db
+            .prepare("SELECT session, updated FROM capability_focus WHERE object=?")
+            .map_err(err)?;
+        let focus_rows = focus_stmt
+            .query_map([&object_json], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(err)?;
+        for row in focus_rows {
+            results.push(row.map_err(err)?);
+        }
+        for chunk in task_ids.chunks(200) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT session, task FROM capability_calls WHERE owner=? AND task IN ({placeholders})"
+            );
+            let mut stmt = db.prepare(&sql).map_err(err)?;
+            let mut bind_params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + chunk.len());
+            bind_params.push(&object.plugin_id);
+            for tid in chunk {
+                bind_params.push(tid);
+            }
+            let rows = stmt
+                .query_map(bind_params.as_slice(), |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(err)?;
+            for row in rows {
+                let (session, task_id) = row.map_err(err)?;
+                let touched = artifact_tasks.get(&task_id).copied().unwrap_or(0);
+                results.push((session, touched));
+            }
+        }
+        Ok(results)
     })?;
+    touched_sessions.sort_by_key(|left| std::cmp::Reverse(left.1));
+    touched_sessions.truncate(30);
+    let sessions: Vec<i64> = touched_sessions
+        .into_iter()
+        .map(|(session, _)| session)
+        .collect();
     let state = store.state.lock().map_err(err)?;
     let session = input["sourceSessionId"]
         .as_u64()

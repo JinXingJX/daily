@@ -41,6 +41,7 @@ fn ensure_thread(
     }
     create_thread(db, store, owner, role, scope, title)
 }
+
 fn create_thread(
     db: &Connection,
     store: &AgentStore,
@@ -62,6 +63,7 @@ fn create_thread(
     .map_err(err)?;
     Ok(id.into())
 }
+
 fn target(role: &WorkerRole, scope: Option<&str>, owner: &str) -> Result<(String, String), String> {
     if owner == CUSTOM {
         return Ok((role.id.clone(), role.name.clone()));
@@ -109,38 +111,40 @@ pub(crate) fn open_view_thread(store: &AgentStore, input: Value) -> Result<Value
         })
         .unwrap_or(0) as i64;
     let object_json = serde_json::to_string(&object).map_err(err)?;
-    let id =
-        store.tasks.transaction(|db| {
-            let existing = db.query_row(
-            "SELECT session FROM worker_view_threads WHERE owner=? AND object=? AND source=?",
-            params![owner, object_json, source],
-            |row| row.get::<_, String>(0),
-        ).optional().map_err(err)?;
-            if let Some(id) = existing {
-                if agent::with_sessions(store, owner, |sessions, _| {
-                    Ok(sessions
-                        .list(Some(&object.id))?
-                        .iter()
-                        .any(|session| session.id == id))
-                })? {
-                    return Ok(id);
-                }
-                db.execute("DELETE FROM worker_view_threads WHERE session=?", [&id])
-                    .map_err(err)?;
-                db.execute("DELETE FROM worker_threads WHERE session=?", [&id])
-                    .map_err(err)?;
-            }
-            let title = format!("{} · {}", role.name, object.id);
-            let id = create_thread(db, store, owner, &role.id, &object.id, &title)?;
-            db.execute("INSERT INTO worker_manual_threads VALUES(?)", [&id])
-                .map_err(err)?;
-            db.execute(
-                "INSERT INTO worker_view_threads VALUES(?,?,?,?)",
-                params![id, owner, object_json, source],
+    let id = store.workers.transaction(|db| {
+        let existing = db
+            .query_row(
+                "SELECT session FROM worker_view_threads WHERE owner=? AND object=? AND source=?",
+                params![owner, object_json, source],
+                |row| row.get::<_, String>(0),
             )
+            .optional()
             .map_err(err)?;
-            Ok(id)
-        })?;
+        if let Some(id) = existing {
+            if agent::with_sessions(store, owner, |sessions, _| {
+                Ok(sessions
+                    .list(Some(&object.id))?
+                    .iter()
+                    .any(|session| session.id == id))
+            })? {
+                return Ok(id);
+            }
+            db.execute("DELETE FROM worker_view_threads WHERE session=?", [&id])
+                .map_err(err)?;
+            db.execute("DELETE FROM worker_threads WHERE session=?", [&id])
+                .map_err(err)?;
+        }
+        let title = format!("{} · {}", role.name, object.id);
+        let id = create_thread(db, store, owner, &role.id, &object.id, &title)?;
+        db.execute("INSERT INTO worker_manual_threads VALUES(?)", [&id])
+            .map_err(err)?;
+        db.execute(
+            "INSERT INTO worker_view_threads VALUES(?,?,?,?)",
+            params![id, owner, object_json, source],
+        )
+        .map_err(err)?;
+        Ok(id)
+    })?;
     Ok(json!({"sessionId":id}))
 }
 
@@ -149,7 +153,7 @@ fn view_thread_context(
     thread: &str,
     owner: &str,
 ) -> Result<Option<(ObjectRef, Option<u64>)>, String> {
-    store.tasks.query(|db| {
+    store.workers.query(|db| {
         db.query_row(
             "SELECT object,source FROM worker_view_threads WHERE session=? AND owner=?",
             params![thread, owner],
@@ -176,7 +180,7 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
     }
     let existing = p["sessionId"].as_str();
     let saved_role = if let Some(id) = existing {
-        store.tasks.query(|db| {
+        store.workers.query(|db| {
             db.query_row(
                 "SELECT role FROM worker_threads WHERE session=? AND owner=?",
                 params![id, owner],
@@ -201,7 +205,7 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
         let record =
             agent_session::plugin_agent_session_get(store, owner, json!({"sessionId":id}))?;
         if let Some(parent) = parent {
-            let linked = store.tasks.query(|db| {
+            let linked = store.workers.query(|db| {
                 db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM worker_messages WHERE session=? AND parent=?)",
                     params![id, parent as i64],
@@ -280,58 +284,151 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
         request["object"] = json!(object);
     }
     let request = request.to_string();
-    store.tasks.transaction(|db|{
-        let previous = db.query_row(
-            "SELECT request,session,task FROM worker_requests WHERE owner=? AND key=?",
-            params![owner,key],
-            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)),
-        ).optional().map_err(err)?;
-        if let Some((original, session, task))=previous {
-            if original != request { return Err("Worker request key was already used.".into()); }
-            let task_owner: String = db.query_row("SELECT plugin_id FROM tasks WHERE id=?", [&task], |row| row.get(0)).map_err(err)?;
-            let snapshot=handle_rpc(db,&task_owner,"tasks.get",json!({"taskId":task}))?;
-            return Ok(json!({"sessionId":session,"task":snapshot}));
-        }
 
+    if let Some((original, session, task)) = store.workers.query(|db| {
+        db.query_row(
+            "SELECT request,session,task FROM worker_requests WHERE owner=? AND key=?",
+            params![owner, key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(err)
+    })? {
+        if original != request {
+            return Err("Worker request key was already used.".into());
+        }
+        let task_owner = store
+            .tasks
+            .get_owner(&task)?
+            .ok_or_else(|| "Task storage: Query returned no rows".to_string())?;
+        let snapshot = store
+            .tasks
+            .rpc(&task_owner, "tasks.get", json!({"taskId": task}))?;
+        return Ok(json!({"sessionId": session, "task": snapshot}));
+    }
+
+    let (session, pending_questions) = store.workers.transaction(|db| {
         let session = match existing {
-            Some(id)=>id.to_owned(),
-            None if fresh=>{
-                let id=create_thread(db,store,owner,&role.id,&scope,&title)?;
-                db.execute("INSERT INTO worker_manual_threads VALUES(?)",[&id]).map_err(err)?;
+            Some(id) => id.to_owned(),
+            None if fresh => {
+                let id = create_thread(db, store, owner, &role.id, &scope, &title)?;
+                db.execute("INSERT INTO worker_manual_threads VALUES(?)", [&id])
+                    .map_err(err)?;
                 id
             }
-            None=>ensure_thread(db,store,owner,&role.id,&scope,&title,parent)?,
+            None => ensure_thread(db, store, owner, &role.id, &scope, &title, parent)?,
         };
-        db.execute("INSERT OR IGNORE INTO worker_threads VALUES(?,?,?,?)",params![session,owner,role.id,scope]).map_err(err)?;
-        let question = db.query_row(
-            "SELECT q.id,w.id FROM worker_questions q JOIN worker_agent_turns a ON a.session=q.session AND a.turn=q.turn
-             JOIN worker_messages m ON m.rowid=a.message JOIN tasks w ON w.id=m.task
-             WHERE m.session=? AND q.answer IS NULL AND q.delivered=0
-             AND json_extract(w.summary,'$.status') IN ('running','waiting_input','interrupted') LIMIT 1",
-            [&session], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)),
-        ).optional().map_err(err)?;
-        let task = if let Some((question, task)) = question {
-            db.execute("UPDATE worker_questions SET answer=? WHERE id=?", params![message, question]).map_err(err)?;
-            handle_rpc(db, CUSTOM, "tasks.get", json!({"taskId":task}))?
-        } else {
-            let task=handle_rpc(db,CUSTOM,"tasks.submit",json!({
-                "kind":AGENT_KIND,"title":role.name,"scope":scope,"requestKey":format!("{owner}:{key}"),
-                "input":{"role":role.id,"message":message,"sessionId":session,"scope":scope,"owner":owner,"profile":profile,"object":object,"pluginVersion":plugin_version},
-            }))?;
-            let origin=parent.map(|n|n as i64).or(db.query_row(
-                "SELECT parent FROM worker_messages WHERE session=? AND parent IS NOT NULL ORDER BY rowid DESC LIMIT 1",
-                [&session],|r|r.get(0),
-            ).optional().map_err(err)?);
-            let origin_turn = parent.and(p["originTurn"].as_u64()).map(|id|id as i64);
+        db.execute(
+            "INSERT OR IGNORE INTO worker_threads VALUES(?,?,?,?)",
+            params![session, owner, role.id, scope],
+        )
+        .map_err(err)?;
+        let mut stmt = db
+            .prepare(
+                "SELECT q.id, m.task
+                 FROM worker_questions q
+                 JOIN worker_agent_turns a ON a.session=q.session AND a.turn=q.turn
+                 JOIN worker_messages m ON m.rowid=a.message
+                 WHERE m.session=? AND q.answer IS NULL AND q.delivered=0",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([&session], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(err)?;
+        let questions = rows.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        Ok((session, questions))
+    })?;
+
+    let active_question = if pending_questions.is_empty() {
+        None
+    } else {
+        let task_ids = pending_questions
+            .iter()
+            .map(|(_, task)| task.clone())
+            .collect::<Vec<_>>();
+        let summaries = store.tasks.summaries_by_ids(&task_ids)?;
+        pending_questions.into_iter().find(|(_, task)| {
+            summaries.get(task).is_some_and(|meta| {
+                matches!(
+                    meta.status.as_str(),
+                    "running" | "waiting_input" | "interrupted"
+                )
+            })
+        })
+    };
+
+    let task = if let Some((question_id, task_id)) = active_question {
+        store.workers.transaction(|db| {
+            db.execute(
+                "UPDATE worker_questions SET answer=? WHERE id=?",
+                params![message, question_id],
+            )
+            .map_err(err)?;
+            db.execute(
+                "INSERT OR IGNORE INTO worker_requests VALUES(?,?,?,?,?)",
+                params![owner, key, request, session, task_id],
+            )
+            .map_err(err)?;
+            Ok(())
+        })?;
+        store
+            .tasks
+            .rpc(CUSTOM, "tasks.get", json!({"taskId": task_id}))?
+    } else {
+        let task = store.tasks.rpc(
+            CUSTOM,
+            "tasks.submit",
+            json!({
+                "kind": AGENT_KIND,
+                "title": role.name,
+                "scope": scope,
+                "requestKey": format!("{owner}:{key}"),
+                "input": {
+                    "role": role.id,
+                    "message": message,
+                    "sessionId": session,
+                    "scope": scope,
+                    "owner": owner,
+                    "profile": profile,
+                    "object": object,
+                    "pluginVersion": plugin_version,
+                },
+            }),
+        )?;
+        let task_id = text(&task, "id")?;
+        store.workers.transaction(|db| {
+            let origin = parent.map(|n| n as i64).or(db
+                .query_row(
+                    "SELECT parent FROM worker_messages WHERE session=? AND parent IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                    [&session],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?);
+            let origin_turn = parent.and(p["originTurn"].as_u64()).map(|id| id as i64);
             db.execute(
                 "INSERT OR IGNORE INTO worker_messages(task,session,parent,origin_turn) VALUES(?,?,?,?)",
-                params![text(&task,"id")?,session,origin,origin_turn],
-            ).map_err(err)?;
-            task
-        };
-        db.execute("INSERT INTO worker_requests VALUES(?,?,?,?,?)",params![owner,key,request,session,text(&task,"id")?]).map_err(err)?;
-        Ok(json!({"sessionId":session,"task":task}))
-    })
+                params![task_id, session, origin, origin_turn],
+            )
+            .map_err(err)?;
+            db.execute(
+                "INSERT OR IGNORE INTO worker_requests VALUES(?,?,?,?,?)",
+                params![owner, key, request, session, task_id],
+            )
+            .map_err(err)?;
+            Ok(())
+        })?;
+        task
+    };
+    Ok(json!({"sessionId": session, "task": task}))
 }
 
 pub(super) fn runs(
@@ -340,16 +437,73 @@ pub(super) fn runs(
     session: Option<&str>,
 ) -> Result<Vec<Value>, String> {
     let session_limit = session;
-    store.tasks.query(|db|{
-        let mut q=db.prepare("SELECT w.owner,w.role,w.session,m.parent,t.summary,COALESCE(json_extract(t.data,'$.input.message'),t.id) FROM worker_messages m JOIN tasks t ON t.id=m.task JOIN worker_threads w ON w.session=m.session WHERE (?1 IS NULL OR m.parent=?1) AND (?2 IS NULL OR w.session=?2) ORDER BY m.rowid DESC LIMIT 30").map_err(err)?;
-        let rows=q.query_map(params![parent.map(|n|n as i64),session],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).map_err(err)?;
-        rows.map(|row|{let(owner,role,session,parent,snapshot,message)=row.map_err(err)?;let mut task:Value=serde_json::from_str(&snapshot).map_err(err)?;
-            if session_limit.is_none() {
-                task=json!({"id":task["id"],"status":task["status"],"title":task["title"],"step":task["progress"]["message"],"error":task["error"],"artifact":task["artifact"]});
-            }
-            Ok(json!({"owner":owner,"role":role,"sessionId":session,"parent":parent,"task":task,"message":message.chars().take(400).collect::<String>()}))}).collect()
-    })
+    let records = store.workers.query(|db| {
+        let mut q = db
+            .prepare(
+                "SELECT w.owner,w.role,w.session,m.parent,m.task
+                 FROM worker_messages m
+                 JOIN worker_threads w ON w.session=m.session
+                 WHERE (?1 IS NULL OR m.parent=?1) AND (?2 IS NULL OR w.session=?2)
+                 ORDER BY m.rowid DESC LIMIT 30",
+            )
+            .map_err(err)?;
+        let rows = q
+            .query_map(params![parent.map(|n| n as i64), session], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
+    })?;
+    let task_ids = records
+        .iter()
+        .map(|(_, _, _, _, task_id)| task_id.clone())
+        .collect::<Vec<_>>();
+    let summaries = store.tasks.summaries_by_ids(&task_ids)?;
+
+    let mut out = Vec::new();
+    for (owner, role, session, parent, task_id) in records {
+        let Some(meta) = summaries.get(&task_id) else {
+            continue;
+        };
+        let mut task = meta.summary.clone();
+        if session_limit.is_none() {
+            task = json!({
+                "id": task["id"],
+                "status": task["status"],
+                "title": task["title"],
+                "step": task["progress"]["message"],
+                "error": task["error"],
+                "artifact": task["artifact"],
+            });
+        }
+        let message = meta.message.as_deref().unwrap_or(&task_id);
+        out.push(json!({
+            "owner": owner,
+            "role": role,
+            "sessionId": session,
+            "parent": parent,
+            "task": task,
+            "message": message.chars().take(400).collect::<String>(),
+        }));
+    }
+    Ok(out)
 }
+
+fn status_priority(status: &str) -> u8 {
+    match status {
+        "waiting_input" => 0,
+        "running" | "cancelling" => 1,
+        "queued" => 2,
+        _ => 3,
+    }
+}
+
 pub(crate) fn threads(store: &AgentStore) -> Result<Value, String> {
     let mut result = Vec::new();
     let mut owners: Vec<String> = store
@@ -363,23 +517,80 @@ pub(crate) fn threads(store: &AgentStore) -> Result<Value, String> {
         .map(|p| p.identifier)
         .collect();
     owners.push(CUSTOM.into());
-    let links=store.tasks.query(|db|{
-        let mut q=db.prepare("SELECT w.session,w.role,m.parent,json_extract(t.summary,'$.status'),t.id,json_extract(t.summary,'$.progress.message'),json_extract(t.summary,'$.artifact') FROM worker_threads w LEFT JOIN worker_messages m ON m.rowid=(SELECT last.rowid FROM worker_messages last JOIN tasks current ON current.id=last.task
-            WHERE last.session=w.session ORDER BY CASE json_extract(current.summary,'$.status')
-              WHEN 'waiting_input' THEN 0 WHEN 'running' THEN 1 WHEN 'cancelling' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,
-              last.rowid DESC LIMIT 1) LEFT JOIN tasks t ON t.id=m.task").map_err(err)?;
-        let rows=q.query_map([],|r|{
-            let session:String=r.get(0)?;
-            let role:String=r.get(1)?;
-            let parent:Option<i64>=r.get(2)?;
-            let status:Option<String>=r.get(3)?;
-            let id:Option<String>=r.get(4)?;
-            let step:Option<String>=r.get(5)?;
-            let artifact = r.get::<_, Option<String>>(6)?.and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-            Ok((session,json!({"role":role,"parent":parent,"task":status.map(|s|json!({"status":s,"id":id,"step":step,"artifact":artifact}))})))
-        }).map_err(err)?;
-        rows.collect::<Result<BTreeMap<_,_>,_>>().map_err(err)
+
+    let (thread_rows, message_rows) = store.workers.query(|db| {
+        let mut tq = db
+            .prepare("SELECT session, role FROM worker_threads")
+            .map_err(err)?;
+        let threads = tq
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+
+        let mut mq = db
+            .prepare("SELECT rowid, session, task, parent FROM worker_messages ORDER BY rowid DESC")
+            .map_err(err)?;
+        let messages = mq
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        Ok((threads, messages))
     })?;
+
+    let task_ids = message_rows
+        .iter()
+        .map(|(_, _, task_id, _)| task_id.clone())
+        .collect::<Vec<_>>();
+    let summaries = store.tasks.summaries_by_ids(&task_ids)?;
+
+    let mut best_by_session: BTreeMap<String, (u8, i64, Option<i64>, String)> = BTreeMap::new();
+    for (rowid, session, task_id, parent) in message_rows {
+        let Some(meta) = summaries.get(&task_id) else {
+            continue;
+        };
+        let rank = status_priority(&meta.status);
+        let replace = best_by_session
+            .get(&session)
+            .is_none_or(|(best_rank, best_rowid, _, _)| {
+                rank < *best_rank || (rank == *best_rank && rowid > *best_rowid)
+            });
+        if replace {
+            best_by_session.insert(session, (rank, rowid, parent, task_id));
+        }
+    }
+
+    let mut links = BTreeMap::new();
+    for (session, role) in thread_rows {
+        let (parent, task_view) = match best_by_session.get(&session) {
+            Some((_, _, parent, task_id)) => {
+                let meta = &summaries[task_id];
+                (
+                    *parent,
+                    Some(json!({
+                        "status": meta.status,
+                        "id": meta.id,
+                        "step": meta.summary["progress"]["message"],
+                        "artifact": meta.summary["artifact"],
+                    })),
+                )
+            }
+            None => (None, None),
+        };
+        links.insert(
+            session,
+            json!({"role": role, "parent": parent, "task": task_view}),
+        );
+    }
+
     for owner in owners {
         let sessions = agent_session::plugin_agent_session_list(store, &owner, json!({}))?;
         for s in sessions["sessions"].as_array().into_iter().flatten() {
@@ -396,6 +607,7 @@ pub(crate) fn threads(store: &AgentStore) -> Result<Value, String> {
     }
     Ok(json!(result))
 }
+
 pub(crate) fn session(store: &AgentStore, p: Value) -> Result<Value, String> {
     let owner = text(&p, "owner")?;
     authorize(store, owner)?;
@@ -419,7 +631,7 @@ pub(crate) fn session(store: &AgentStore, p: Value) -> Result<Value, String> {
         result["session"]["updatedAt"] = json!(session.updated_at);
         result["session"]["running"] = json!(session.running_turn_id.is_some());
         if let Some(entries) = result["session"]["entries"].as_array_mut() {
-            let answered = store.tasks.query(|db| {
+            let answered = store.workers.query(|db| {
                 let mut query = db
                     .prepare(
                         "SELECT turn,id,question,answer FROM worker_questions

@@ -1,6 +1,7 @@
 //! Background worker dispatcher, managed runner, Q&A delivery, and router inbox.
 
 use super::*;
+use std::collections::{BTreeSet, HashMap};
 
 pub(crate) fn start_dispatcher(app: &RuntimeContext) {
     let Ok(mut slot) = app.store.worker_dispatcher.lock() else {
@@ -46,7 +47,7 @@ fn worker_session_id(app: &RuntimeContext, claim: &Value) -> Result<(u64, i64), 
     let thread = text(input, "sessionId")?;
     let owner = text(input, "owner")?;
     let task_id = text(&claim["task"], "id")?;
-    let cursor = store.tasks.query(|db| {
+    let cursor = store.workers.query(|db| {
         db.query_row(
             "SELECT m.rowid FROM worker_messages m JOIN worker_threads w ON w.session=m.session
          WHERE m.task=? AND w.session=? AND w.owner=?",
@@ -117,11 +118,23 @@ async fn managed_worker(app: RuntimeContext, claim: Value) {
     let run = async {
         let owner = text(&claim["input"], "owner")?;
         if owner != CUSTOM {
-            let needs_tools = !store.state.lock().map_err(err)?.plugins.manifest_for(owner)?
-                .contributes.tools().is_empty();
+            let needs_tools = !store
+                .state
+                .lock()
+                .map_err(err)?
+                .plugins
+                .manifest_for(owner)?
+                .contributes
+                .tools()
+                .is_empty();
             if needs_tools {
-                let ready = || store.capability_handlers.lock().map_err(err)
-                    .map(|handlers| handlers.get(owner).is_some_and(|(_, ids)| !ids.is_empty()));
+                let ready = || {
+                    store
+                        .capability_handlers
+                        .lock()
+                        .map_err(err)
+                        .map(|handlers| handlers.get(owner).is_some_and(|(_, ids)| !ids.is_empty()))
+                };
                 if !ready()? {
                     let _ = app.emit("worker://activate", json!({"pluginId":owner}));
                     tokio::time::timeout(Duration::from_secs(12), async {
@@ -129,39 +142,65 @@ async fn managed_worker(app: RuntimeContext, claim: Value) {
                             tokio::time::sleep(Duration::from_millis(150)).await;
                         }
                         Ok::<_, String>(())
-                    }).await.map_err(|_| "The Worker plugin tools did not start. Reload the plugin and continue the task.")??;
+                    })
+                    .await
+                    .map_err(|_| {
+                        "The Worker plugin tools did not start. Reload the plugin and continue the task."
+                    })??;
                 }
             }
         }
         let (session_id, cursor) = worker_session_id(&app, &claim)?;
-        let get_turn = || store.state.lock().map_err(err).map(|state| state.session(session_id)
-            .and_then(|session| session.turns.iter().find(|turn| turn.worker_event == Some(cursor)).cloned()));
+        let get_turn = || {
+            store.state.lock().map_err(err).map(|state| {
+                state.session(session_id).and_then(|session| {
+                    session
+                        .turns
+                        .iter()
+                        .find(|turn| turn.worker_event == Some(cursor))
+                        .cloned()
+                })
+            })
+        };
         match get_turn()? {
             None => {
                 let input = &claim["input"];
-                start_router_turn(&app, store, RunSessionTurnInput {
-                    session_id,
-                    request_id: None,
-                    text: text(input, "message")?.into(),
-                    images: Vec::new(),
-                    object: serde_json::from_value(input["object"].clone()).map_err(err)?,
-                    prompt_id: None,
-                }, Some(cursor))?;
+                start_router_turn(
+                    &app,
+                    store,
+                    RunSessionTurnInput {
+                        session_id,
+                        request_id: None,
+                        text: text(input, "message")?.into(),
+                        images: Vec::new(),
+                        object: serde_json::from_value(input["object"].clone()).map_err(err)?,
+                        prompt_id: None,
+                    },
+                    Some(cursor),
+                )?;
             }
             Some(turn) if matches!(turn.status, TurnStatus::Failed) => {
-                let outcome = claim["resume"]["toolResult"].as_object().map(|value| json!(value));
+                let outcome = claim["resume"]["toolResult"]
+                    .as_object()
+                    .map(|value| json!(value));
                 if outcome.is_none() && claim["checkpoint"]["capabilityCall"].is_string() {
-                    return Err("The interrupted tool outcome must be resolved before continuing.".into());
+                    return Err(
+                        "The interrupted tool outcome must be resolved before continuing.".into(),
+                    );
                 }
                 continue_turn(&app, store, session_id, turn.id, outcome)?;
             }
             Some(_) => {}
         }
         if let Some(turn) = get_turn()? {
-            store.tasks.transaction(|db| db.execute(
-                "INSERT OR IGNORE INTO worker_agent_turns (session,turn,message) VALUES(?,?,?)",
-                params![session_id as i64, turn.id as i64, cursor],
-            ).map(|_| ()).map_err(err))?;
+            store.workers.transaction(|db| {
+                db.execute(
+                    "INSERT OR IGNORE INTO worker_agent_turns (session,turn,message) VALUES(?,?,?)",
+                    params![session_id as i64, turn.id as i64, cursor],
+                )
+                .map(|_| ())
+                .map_err(err)
+            })?;
             let _ = app.emit(
                 daily_app_protocol::events::EVENT_CAPABILITIES_CHANGED,
                 json!({}),
@@ -172,23 +211,33 @@ async fn managed_worker(app: RuntimeContext, claim: Value) {
             if let Some(turn) = get_turn()? {
                 match turn.status {
                     TurnStatus::Completed => {
-                        let cards = crate::capabilities::runs(store, json!({"sessionId":session_id}))?;
-                        let artifact = cards["runs"].as_array().into_iter().flatten()
+                        let cards =
+                            crate::capabilities::runs(store, json!({"sessionId":session_id}))?;
+                        let artifact = cards["runs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
                             .find(|run| run["turnId"] == turn.id && !run["artifact"].is_null())
                             .map(|run| run["artifact"].clone());
-                        return Ok(("completed",json!({"text":turn.response,"artifact":artifact}),Value::Null));
+                        return Ok((
+                            "completed",
+                            json!({"text":turn.response,"artifact":artifact}),
+                            Value::Null,
+                        ));
                     }
                     TurnStatus::Failed => return Err(turn.response),
                     _ => {}
                 }
                 if let Some(call) = waiting_call(store, session_id, turn.id)? {
-                    return Ok(("waiting_input",
+                    return Ok((
+                        "waiting_input",
                         json!({"reason":"capability","pendingMessage":"Waiting for a plugin tool decision."}),
                         json!({"capabilityCall":call}),
                     ));
                 }
                 if let Some((id, question)) = pending_question(store, session_id, turn.id)? {
-                    return Ok(("waiting_input",
+                    return Ok((
+                        "waiting_input",
                         json!({"reason":"clarification","pendingMessage":question}),
                         json!({"questionId":id}),
                     ));
@@ -212,7 +261,8 @@ async fn managed_worker(app: RuntimeContext, claim: Value) {
                 _ = tokio::time::sleep(Duration::from_millis(150)) => {}
             }
         }
-    }.await;
+    }
+    .await;
     let mut finish = auth;
     match run {
         Ok((status, value, checkpoint)) => {
@@ -229,18 +279,25 @@ async fn managed_worker(app: RuntimeContext, claim: Value) {
 }
 
 fn waiting_call(store: &AgentStore, session: u64, turn: u64) -> Result<Option<String>, String> {
-    store.tasks.query(|db| {
-        db.query_row(
-            "SELECT c.id FROM capability_calls c LEFT JOIN tasks t ON t.id=c.task
-         WHERE c.session=? AND c.turn=? AND c.delivered=0
-         AND (c.status='approval' OR json_extract(t.summary,'$.status')='waiting_input')
-         ORDER BY c.rowid LIMIT 1",
-            params![session as i64, turn as i64],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(err)
-    })
+    let calls = store.capabilities.pending_calls_for_turn(session, turn)?;
+    if calls.is_empty() {
+        return Ok(None);
+    }
+    let task_ids = calls
+        .iter()
+        .filter_map(|(_, _, task)| task.clone())
+        .collect::<Vec<_>>();
+    let summaries = store.tasks.summaries_by_ids(&task_ids)?;
+    for (id, status, task_id) in calls {
+        let waiting_task = task_id
+            .as_deref()
+            .and_then(|tid| summaries.get(tid))
+            .is_some_and(|meta| meta.status == "waiting_input");
+        if status == "approval" || waiting_task {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn question_schema() -> Value {
@@ -262,16 +319,22 @@ pub(crate) fn ask_user(
         "worker-question-{session}-{turn}-{}",
         crate::util::unique_stamp()
     );
-    store.tasks.transaction(|db| {
-        let awaiting: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM worker_questions WHERE session=? AND turn=? AND delivered=0)",
-            params![session as i64, turn as i64], |row| row.get(0),
-        ).map_err(err)?;
+    store.workers.transaction(|db| {
+        let awaiting: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM worker_questions WHERE session=? AND turn=? AND delivered=0)",
+                params![session as i64, turn as i64],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
         if awaiting {
             return Err("This Worker already has a pending question.".into());
         }
-        db.execute("INSERT INTO worker_questions(id,session,turn,question,provider_call) VALUES(?,?,?,?,?)",
-            params![id,session as i64,turn as i64,question,provider_call.unwrap_or(&id)]).map_err(err)?;
+        db.execute(
+            "INSERT INTO worker_questions(id,session,turn,question,provider_call) VALUES(?,?,?,?,?)",
+            params![id, session as i64, turn as i64, question, provider_call.unwrap_or(&id)],
+        )
+        .map_err(err)?;
         Ok((id, question.into()))
     })
 }
@@ -281,28 +344,60 @@ fn pending_question(
     session: u64,
     turn: u64,
 ) -> Result<Option<(String, String)>, String> {
-    store.tasks.query(|db| db.query_row(
-        "SELECT id,question FROM worker_questions WHERE session=? AND turn=? AND delivered=0 AND answer IS NULL",
-        params![session as i64, turn as i64], |row| Ok((row.get(0)?,row.get(1)?)),
-    ).optional().map_err(err))
+    store.workers.query(|db| {
+        db.query_row(
+            "SELECT id,question FROM worker_questions WHERE session=? AND turn=? AND delivered=0 AND answer IS NULL",
+            params![session as i64, turn as i64],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(err)
+    })
 }
 
 fn deliver_answers(app: &RuntimeContext) -> Result<(), String> {
     let store = &app.store;
-    let answers = store.tasks.query(|db| {
-        let mut query = db.prepare(
-            "SELECT q.id,q.session,q.turn,q.provider_call,q.answer,w.id,json_extract(w.summary,'$.status')
-             FROM worker_questions q JOIN worker_agent_turns a ON a.session=q.session AND a.turn=q.turn
-             JOIN worker_messages m ON m.rowid=a.message JOIN tasks w ON w.id=m.task
-             WHERE q.answer IS NOT NULL AND q.delivered=0 AND json_extract(w.summary,'$.status') IN ('waiting_input','running','interrupted') LIMIT 100"
-        ).map_err(err)?;
-        let rows = query.query_map([], |row| Ok((
-            row.get::<_,String>(0)?,row.get::<_,i64>(1)? as u64,row.get::<_,i64>(2)? as u64,
-            row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,String>(5)?,row.get::<_,String>(6)?,
-        ))).map_err(err)?;
+    let candidates = store.workers.query(|db| {
+        let mut query = db
+            .prepare(
+                "SELECT q.id,q.session,q.turn,q.provider_call,q.answer,m.task
+                 FROM worker_questions q
+                 JOIN worker_agent_turns a ON a.session=q.session AND a.turn=q.turn
+                 JOIN worker_messages m ON m.rowid=a.message
+                 WHERE q.answer IS NOT NULL AND q.delivered=0
+                 LIMIT 100",
+            )
+            .map_err(err)?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(err)
     })?;
-    for (id, session, turn, provider_call, answer, task, task_status) in answers {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let task_ids = candidates
+        .iter()
+        .map(|(_, _, _, _, _, task)| task.clone())
+        .collect::<Vec<_>>();
+    let summaries = store.tasks.summaries_by_ids(&task_ids)?;
+
+    for (id, session, turn, provider_call, answer, task) in candidates {
+        let Some(task_status) = summaries.get(&task).map(|meta| meta.status.as_str()) else {
+            continue;
+        };
+        if !matches!(task_status, "waiting_input" | "running" | "interrupted") {
+            continue;
+        }
         if store.turn_tasks.lock().map_err(err)?.contains_key(&session) {
             continue;
         }
@@ -339,61 +434,178 @@ fn deliver_answers(app: &RuntimeContext) -> Result<(), String> {
         ) {
             continue;
         }
-        store.tasks.transaction(|db| {
-            if matches!(task_status.as_str(), "waiting_input" | "interrupted") {
-                handle_rpc(
-                    db,
-                    CUSTOM,
-                    "tasks.resume_worker",
-                    json!({
-                        "taskId":task,"input":{"toolResult":{"questionId":id,"answer":answer}},
-                    }),
-                )?;
-            }
+        if matches!(task_status, "waiting_input" | "interrupted") {
+            store.tasks.rpc(
+                CUSTOM,
+                "tasks.resume_worker",
+                json!({
+                    "taskId": task,
+                    "input": {"toolResult": {"questionId": id, "answer": answer}},
+                }),
+            )?;
+        }
+        store.workers.transaction(|db| {
             db.execute("UPDATE worker_questions SET delivered=1 WHERE id=?", [&id])
-                .map_err(err)?;
-            Ok(())
+                .map(|_| ())
+                .map_err(err)
         })?;
     }
     Ok(())
 }
 
 fn resume_workers(store: &AgentStore) -> Result<(), String> {
-    store.tasks.transaction(|db| {
-        let mut query = db.prepare(
-            "SELECT w.id,c.id,c.status,c.owner,c.task,json_extract(t.summary,'$.status')
-             FROM tasks w JOIN worker_messages m ON m.task=w.id
-             JOIN worker_agent_turns a ON a.message=m.rowid
-             JOIN capability_calls c ON c.session=a.session AND c.turn=a.turn
-             LEFT JOIN tasks t ON t.id=c.task
-             WHERE w.plugin_id=? AND json_extract(w.summary,'$.kind')=?
-               AND json_extract(w.summary,'$.status') IN ('waiting_input','interrupted')
-               AND (c.status='denied' OR json_extract(t.summary,'$.status') IN ('completed','failed','cancelled'))
-               AND (c.id=json_extract(w.data,'$.checkpoint.capabilityCall') OR
-                   (json_extract(w.summary,'$.status')='interrupted' AND c.delivered=0))
-             ORDER BY c.rowid DESC LIMIT 100"
-        ).map_err(err)?;
-        let rows = query.query_map(params![CUSTOM, AGENT_KIND], |row| Ok((
-            row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,
-            row.get::<_,String>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,Option<String>>(5)?,
-        ))).map_err(err)?;
-        let mut seen = std::collections::BTreeSet::new();
-        for row in rows {
-            let (worker, call, decision, owner, task, status) = row.map_err(err)?;
-            if !seen.insert(worker.clone()) { continue; }
-            let outcome = if let Some(task) = task {
-                let detail = handle_rpc(db, &owner, "tasks.get", json!({"taskId":task}))?;
-                json!({"callId":call,"taskId":task,"status":status,"result":detail["result"],"error":detail["error"]})
-            } else {
-                json!({"callId":call,"status":decision})
-            };
-            handle_rpc(db, CUSTOM, "tasks.resume_worker", json!({
-                "taskId":worker,"input":{"toolResult":outcome}
-            }))?;
+    let worker_tasks = store.tasks.tasks_for_worker_resume(CUSTOM, AGENT_KIND)?;
+    if worker_tasks.is_empty() {
+        return Ok(());
+    }
+    let task_ids = worker_tasks
+        .iter()
+        .map(|t| t.id.clone())
+        .collect::<Vec<_>>();
+    let task_to_turn: HashMap<String, (u64, u64)> = store.workers.query(|db| {
+        let mut out = HashMap::new();
+        for chunk in task_ids.chunks(200) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT m.task, a.session, a.turn
+                 FROM worker_messages m
+                 JOIN worker_agent_turns a ON a.message=m.rowid
+                 WHERE m.task IN ({placeholders})"
+            );
+            let mut stmt = db.prepare(&sql).map_err(err)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)? as u64,
+                        row.get::<_, i64>(2)? as u64,
+                    ))
+                })
+                .map_err(err)?;
+            for row in rows {
+                let (task, session, turn) = row.map_err(err)?;
+                out.insert(task, (session, turn));
+            }
         }
+        Ok(out)
+    })?;
+    if task_to_turn.is_empty() {
+        return Ok(());
+    }
+    let turns = task_to_turn.values().copied().collect::<Vec<_>>();
+    let calls = store.capabilities.calls_for_turns(&turns)?;
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let cap_task_ids = calls
+        .iter()
+        .filter_map(|call| call.task.clone())
+        .collect::<Vec<_>>();
+    let cap_summaries = store.tasks.summaries_by_ids(&cap_task_ids)?;
+
+    let mut calls_by_turn: HashMap<(u64, u64), Vec<_>> = HashMap::new();
+    for call in calls {
+        calls_by_turn
+            .entry((call.session, call.turn))
+            .or_default()
+            .push(call);
+    }
+
+    let mut seen = BTreeSet::new();
+    for worker in worker_tasks {
+        let Some(&turn_key) = task_to_turn.get(&worker.id) else {
+            continue;
+        };
+        let Some(turn_calls) = calls_by_turn.get(&turn_key) else {
+            continue;
+        };
+        for call in turn_calls {
+            let cap_status = call
+                .task
+                .as_deref()
+                .and_then(|tid| cap_summaries.get(tid))
+                .map(|meta| meta.status.as_str());
+            let resolved = call.status == "denied"
+                || matches!(cap_status, Some("completed" | "failed" | "cancelled"));
+            let matches_worker = worker.checkpoint_capability_call.as_deref()
+                == Some(call.id.as_str())
+                || (worker.status == "interrupted" && !call.delivered);
+            if !resolved || !matches_worker || !seen.insert(worker.id.clone()) {
+                continue;
+            }
+            let outcome = if let Some(task) = call.task.as_deref() {
+                let detail = store
+                    .tasks
+                    .rpc(&call.owner, "tasks.get", json!({"taskId": task}))?;
+                json!({
+                    "callId": call.id,
+                    "taskId": task,
+                    "status": cap_status,
+                    "result": detail["result"],
+                    "error": detail["error"],
+                })
+            } else {
+                json!({"callId": call.id, "status": call.status})
+            };
+            store.tasks.rpc(
+                CUSTOM,
+                "tasks.resume_worker",
+                json!({
+                    "taskId": worker.id,
+                    "input": {"toolResult": outcome},
+                }),
+            )?;
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn sync_outbox(store: &AgentStore) -> Result<(), String> {
+    let cursor: i64 = store.workers.query(|db| {
+        db.query_row(
+            "SELECT value FROM worker_meta WHERE key='task_event_cursor'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(err)?
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .map_or(Ok(0), Ok)
+    })?;
+    let events = store.tasks.receipt_events_since(CUSTOM, cursor)?;
+    if events.is_empty() {
+        return Ok(());
+    }
+    store.workers.transaction(|db| {
+        let mut max_seq = cursor;
+        for event in events {
+            max_seq = max_seq.max(event.seq);
+            let parent: Option<i64> = db
+                .query_row(
+                    "SELECT parent FROM worker_messages WHERE task=? AND parent IS NOT NULL",
+                    [&event.task_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            if let Some(parent) = parent {
+                db.execute(
+                    "INSERT OR IGNORE INTO worker_outbox(cursor,task,parent,status,body) VALUES(?,?,?,?,?)",
+                    params![event.seq, event.task_id, parent, event.status, event.body],
+                )
+                .map_err(err)?;
+            }
+        }
+        db.execute(
+            "INSERT OR REPLACE INTO worker_meta(key, value) VALUES('task_event_cursor', ?)",
+            [max_seq.to_string()],
+        )
+        .map_err(err)?;
         Ok(())
     })
 }
+
 pub(crate) fn enqueue_message(
     app: &RuntimeContext,
     store: &AgentStore,
@@ -422,7 +634,7 @@ pub(crate) fn enqueue_message(
     }
     let source = format!("message:{id}");
     let payload = serde_json::to_string(&input).map_err(err)?;
-    store.tasks.transaction(|db| {
+    store.workers.transaction(|db| {
         db.execute(
             "INSERT OR IGNORE INTO router_inbox(session,source,payload) VALUES(?,?,?)",
             params![input.session_id as i64, source, payload],
@@ -449,16 +661,25 @@ pub(crate) fn enqueue_message(
 }
 
 fn drain_inbox(app: &RuntimeContext, only_session: Option<u64>) -> Result<(), String> {
-    let pending = app.store.tasks.query(|db| {
-        let mut query = db.prepare(
-            "SELECT cursor,session,payload,receipt FROM router_inbox r WHERE consumed=0
-             AND (?1 IS NULL OR session=?1)
-             AND cursor=(SELECT MIN(cursor) FROM router_inbox WHERE consumed=0 AND session=r.session)
-             ORDER BY cursor LIMIT 128"
-        ).map_err(err)?;
-        let rows = query.query_map([only_session.map(|id| id as i64)], |row| Ok((
-            row.get::<_,i64>(0)?, row.get::<_,i64>(1)? as u64, row.get::<_,String>(2)?, row.get::<_,Option<i64>>(3)?,
-        ))).map_err(err)?;
+    let pending = app.store.workers.query(|db| {
+        let mut query = db
+            .prepare(
+                "SELECT cursor,session,payload,receipt FROM router_inbox r WHERE consumed=0
+                 AND (?1 IS NULL OR session=?1)
+                 AND cursor=(SELECT MIN(cursor) FROM router_inbox WHERE consumed=0 AND session=r.session)
+                 ORDER BY cursor LIMIT 128",
+            )
+            .map_err(err)?;
+        let rows = query
+            .query_map([only_session.map(|id| id as i64)], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            })
+            .map_err(err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(err)
     })?;
     for (cursor, session, payload, receipt) in pending {
@@ -482,10 +703,15 @@ fn drain_inbox(app: &RuntimeContext, only_session: Option<u64>) -> Result<(), St
                 continue;
             }
         }
-        app.store.tasks.transaction(|db| {
-            db.execute("UPDATE router_inbox SET consumed=1 WHERE cursor=?", [cursor]).map_err(err)?;
+        app.store.workers.transaction(|db| {
+            db.execute("UPDATE router_inbox SET consumed=1 WHERE cursor=?", [cursor])
+                .map_err(err)?;
             // Keep a bounded deduplication history for completed ingress. Pending events remain durable.
-            db.execute("DELETE FROM router_inbox WHERE consumed=1 AND session=?1 AND cursor < COALESCE((SELECT cursor FROM router_inbox WHERE consumed=1 AND session=?1 ORDER BY cursor DESC LIMIT 1 OFFSET 511),0)", [session as i64]).map_err(err)?;
+            db.execute(
+                "DELETE FROM router_inbox WHERE consumed=1 AND session=?1 AND cursor < COALESCE((SELECT cursor FROM router_inbox WHERE consumed=1 AND session=?1 ORDER BY cursor DESC LIMIT 1 OFFSET 511),0)",
+                [session as i64],
+            )
+            .map_err(err)?;
             Ok(())
         })?;
     }
@@ -493,21 +719,53 @@ fn drain_inbox(app: &RuntimeContext, only_session: Option<u64>) -> Result<(), St
 }
 
 fn deliver(app: &RuntimeContext) -> Result<(), String> {
-    app.store.tasks.transaction(|db| {
-        let mut q = db.prepare("SELECT o.cursor,COALESCE(json_extract(t.summary,'$.title'),o.task),o.parent,o.status,o.body,o.task
-             FROM worker_outbox o LEFT JOIN tasks t ON t.id=o.task ORDER BY o.cursor LIMIT 128").map_err(err)?;
-        let rows = q.query_map([], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,
-            r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).map_err(err)?;
-        for row in rows {
-            let (cursor, title, parent, status, body, task_id) = row.map_err(err)?;
-            let text = format!("[Daily Worker receipt]\nTask {task_id} ({title})\nStatus: {status}\nResult: {body}");
-            let payload = json!({"sessionId":parent,"text":text}).to_string();
-            db.execute("INSERT OR IGNORE INTO router_inbox(session,source,payload,receipt) VALUES(?,?,?,?)",
-                params![parent, format!("worker:{cursor}"), payload, cursor]).map_err(err)?;
-            db.execute("DELETE FROM worker_outbox WHERE cursor=?", [cursor]).map_err(err)?;
-        }
-        Ok(())
+    sync_outbox(&app.store)?;
+    let outbox = app.store.workers.query(|db| {
+        let mut q = db
+            .prepare(
+                "SELECT cursor,task,parent,status,body FROM worker_outbox ORDER BY cursor LIMIT 128",
+            )
+            .map_err(err)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
     })?;
+    if !outbox.is_empty() {
+        let task_ids = outbox
+            .iter()
+            .map(|(_, task_id, _, _, _)| task_id.clone())
+            .collect::<Vec<_>>();
+        let summaries = app.store.tasks.summaries_by_ids(&task_ids)?;
+        app.store.workers.transaction(|db| {
+            for (cursor, task_id, parent, status, body) in outbox {
+                let title = summaries
+                    .get(&task_id)
+                    .and_then(|meta| meta.summary["title"].as_str())
+                    .unwrap_or(&task_id);
+                let text = format!(
+                    "[Daily Worker receipt]\nTask {task_id} ({title})\nStatus: {status}\nResult: {body}"
+                );
+                let payload = json!({"sessionId": parent, "text": text}).to_string();
+                db.execute(
+                    "INSERT OR IGNORE INTO router_inbox(session,source,payload,receipt) VALUES(?,?,?,?)",
+                    params![parent, format!("worker:{cursor}"), payload, cursor],
+                )
+                .map_err(err)?;
+                db.execute("DELETE FROM worker_outbox WHERE cursor=?", [cursor])
+                    .map_err(err)?;
+            }
+            Ok(())
+        })?;
+    }
     drain_inbox(app, None)
 }
 
@@ -520,10 +778,15 @@ pub(crate) fn workspace_task(app: &RuntimeContext, input: Value) -> Result<Value
         return Ok(status);
     }
     let task = text(&input, "taskId")?;
-    let registered = app.store.tasks.query(|db| db.query_row(
-        "SELECT a.session,a.turn FROM worker_agent_turns a JOIN worker_messages m ON m.rowid=a.message WHERE m.task=?",
-        [task], |row| Ok((row.get::<_,i64>(0)? as u64, row.get::<_,i64>(1)? as u64)),
-    ).optional().map_err(err))?;
+    let registered = app.store.workers.query(|db| {
+        db.query_row(
+            "SELECT a.session,a.turn FROM worker_agent_turns a JOIN worker_messages m ON m.rowid=a.message WHERE m.task=?",
+            [task],
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+        )
+        .optional()
+        .map_err(err)
+    })?;
     if let Some((session_id, turn_id)) = registered {
         let _ = crate::agent::turn::start::stop_session_turn(app, &app.store, session_id);
         crate::capabilities::cancel_worker_calls(&app.store, session_id)?;

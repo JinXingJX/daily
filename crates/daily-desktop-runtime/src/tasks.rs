@@ -4,6 +4,7 @@ use crate::util::{unique_stamp, unix_timestamp};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -114,6 +115,23 @@ fn artifact_reference(result: &Value) -> Option<Value> {
     Some(json!({"viewId":view_id, "title":title, "target":{"kind":kind, "id":id}}))
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct TaskMeta {
+    pub(crate) id: String,
+    pub(crate) status: String,
+    pub(crate) summary: Value,
+    pub(crate) message: Option<String>,
+    pub(crate) checkpoint_capability_call: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TaskReceiptEvent {
+    pub(crate) seq: i64,
+    pub(crate) task_id: String,
+    pub(crate) status: String,
+    pub(crate) body: String,
+}
+
 pub(crate) struct TaskStore {
     conn: Mutex<Connection>,
     notify: Arc<tokio::sync::Notify>,
@@ -124,40 +142,12 @@ impl TaskStore {
         let connection = open_workspace_sqlite(root, ".daily/tasks.sqlite3", true)?;
         connection
             .execute_batch(
-                "CREATE TABLE IF NOT EXISTS worker_requests (owner TEXT NOT NULL, key TEXT NOT NULL, request TEXT NOT NULL, session TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(owner,key));
-             CREATE TABLE IF NOT EXISTS worker_outbox (cursor INTEGER PRIMARY KEY,task TEXT NOT NULL,parent INTEGER NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS router_inbox (
-               cursor INTEGER PRIMARY KEY AUTOINCREMENT, session INTEGER NOT NULL, source TEXT NOT NULL,
-               payload TEXT NOT NULL, receipt INTEGER, consumed INTEGER NOT NULL DEFAULT 0, UNIQUE(session,source)
-             );
-             CREATE INDEX IF NOT EXISTS router_inbox_pending ON router_inbox(consumed, session, cursor);
-             CREATE TABLE IF NOT EXISTS worker_manual_threads (session TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS worker_runtime (owner TEXT PRIMARY KEY, config TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS worker_threads (session TEXT PRIMARY KEY, owner TEXT NOT NULL, role TEXT NOT NULL, scope TEXT NOT NULL);
-             CREATE INDEX IF NOT EXISTS worker_objects ON worker_threads(owner,role,scope);
-             CREATE TABLE IF NOT EXISTS worker_view_threads (
-               session TEXT PRIMARY KEY, owner TEXT NOT NULL, object TEXT NOT NULL, source INTEGER NOT NULL,
-               UNIQUE(owner,object,source)
-             );
-             CREATE TABLE IF NOT EXISTS worker_messages (task TEXT PRIMARY KEY, session TEXT NOT NULL, parent INTEGER, origin_turn INTEGER);
-             CREATE INDEX IF NOT EXISTS worker_parents ON worker_messages(parent,session);
-             CREATE TABLE IF NOT EXISTS worker_agent_turns (session INTEGER NOT NULL, turn INTEGER NOT NULL, message INTEGER NOT NULL UNIQUE, PRIMARY KEY(session,turn));
-             CREATE TABLE IF NOT EXISTS worker_questions (id TEXT PRIMARY KEY, session INTEGER NOT NULL, turn INTEGER NOT NULL,
-               question TEXT NOT NULL, provider_call TEXT NOT NULL, answer TEXT, delivered INTEGER NOT NULL DEFAULT 0);
-             CREATE INDEX IF NOT EXISTS worker_question_turn ON worker_questions(session,turn);
-             CREATE TABLE IF NOT EXISTS capability_calls (
-               id TEXT PRIMARY KEY, session INTEGER NOT NULL, turn INTEGER NOT NULL,
-               owner TEXT NOT NULL, payload TEXT NOT NULL, task TEXT,
-               status TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
-             CREATE INDEX IF NOT EXISTS capability_session ON capability_calls(session, turn);
-             CREATE TABLE IF NOT EXISTS capability_focus (
-               session INTEGER PRIMARY KEY, object TEXT NOT NULL, after_turn INTEGER NOT NULL, updated INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS tasks (
+                "CREATE TABLE IF NOT EXISTS tasks (
                id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, request_key TEXT NOT NULL,
                data TEXT NOT NULL, summary TEXT NOT NULL, UNIQUE(plugin_id, request_key));
              CREATE TABLE IF NOT EXISTS task_events (
                seq INTEGER PRIMARY KEY AUTOINCREMENT, plugin_id TEXT NOT NULL,
-               task_id TEXT NOT NULL, snapshot TEXT NOT NULL);
+               task_id TEXT NOT NULL, snapshot TEXT NOT NULL, body TEXT);
              CREATE INDEX IF NOT EXISTS task_events_owner ON task_events(plugin_id, seq);
              CREATE TABLE IF NOT EXISTS task_operations (
                task_id TEXT NOT NULL, operation_key TEXT NOT NULL, method TEXT NOT NULL,
@@ -166,15 +156,6 @@ impl TaskStore {
                PRIMARY KEY(task_id, operation_key));",
             )
             .map_err(err)?;
-        let origin_column: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('worker_messages') WHERE name='origin_turn')",
-            [],|row| row.get(0),
-        ).map_err(err)?;
-        if !origin_column {
-            connection
-                .execute_batch("ALTER TABLE worker_messages ADD COLUMN origin_turn INTEGER;")
-                .map_err(err)?;
-        }
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(err)?;
@@ -190,6 +171,18 @@ impl TaskStore {
             .map_err(err)?;
         if !summary_column {
             connection.execute_batch("ALTER TABLE tasks ADD COLUMN summary TEXT NOT NULL DEFAULT '{}'; UPDATE tasks SET summary=json_remove(data,'$.input','$.checkpoint','$.resume','$.leaseToken');").map_err(err)?;
+        }
+        let body_column: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_events') WHERE name='body')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if !body_column {
+            connection
+                .execute_batch("ALTER TABLE task_events ADD COLUMN body TEXT;")
+                .map_err(err)?;
         }
         let attempt_column: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_operations') WHERE name='attempt')",[],|row|row.get(0)).map_err(err)?;
         if !attempt_column {
@@ -225,10 +218,7 @@ impl TaskStore {
     }
 
     /// Read-only access to the SQLite connection without waking change waiters.
-    pub(crate) fn query<T>(
-        &self,
-        action: impl FnOnce(&Connection) -> Result<T, String>,
-    ) -> Result<T, String> {
+    fn query<T>(&self, action: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
         let connection = self
             .conn
             .lock()
@@ -236,7 +226,7 @@ impl TaskStore {
         action(&connection)
     }
 
-    pub(crate) fn transaction<T>(
+    fn transaction<T>(
         &self,
         action: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -328,12 +318,9 @@ impl TaskStore {
 
     pub(crate) fn workspace_task(&self, payload: Value) -> Result<Value, String> {
         let id = field(&payload, "taskId")?;
-        let plugin = self.query(|db| {
-            db.query_row("SELECT plugin_id FROM tasks WHERE id=?", [id], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(err)
-        })?;
+        let plugin = self
+            .get_owner(id)?
+            .ok_or_else(|| "Task storage: Query returned no rows".to_string())?;
         let action = payload
             .get("action")
             .and_then(Value::as_str)
@@ -343,9 +330,176 @@ impl TaskStore {
         }
         self.rpc(&plugin, &format!("tasks.{action}"), payload)
     }
+
+    pub(crate) fn get_owner(&self, task_id: &str) -> Result<Option<String>, String> {
+        self.query(|db| {
+            db.query_row("SELECT plugin_id FROM tasks WHERE id=?", [task_id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(err)
+        })
+    }
+
+    pub(crate) fn get_summary(&self, task_id: &str) -> Result<Option<Value>, String> {
+        self.query(|db| {
+            let raw: Option<String> = db
+                .query_row("SELECT summary FROM tasks WHERE id=?", [task_id], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(err)?;
+            raw.as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(err)
+        })
+    }
+
+    pub(crate) fn summaries_by_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, TaskMeta>, String> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.query(|db| {
+            let mut out = HashMap::with_capacity(ids.len());
+            for chunk in ids.chunks(200) {
+                let placeholders = vec!["?"; chunk.len()].join(",");
+                let sql = format!(
+                    "SELECT id, summary, json_extract(data,'$.input.message'), json_extract(data,'$.checkpoint.capabilityCall')
+                     FROM tasks WHERE id IN ({placeholders})"
+                );
+                let mut stmt = db.prepare(&sql).map_err(err)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                        ))
+                    })
+                    .map_err(err)?;
+                for row in rows {
+                    let (id, raw_summary, message, checkpoint_capability_call) = row.map_err(err)?;
+                    let summary: Value = serde_json::from_str(&raw_summary).map_err(err)?;
+                    let status = summary["status"].as_str().unwrap_or_default().to_string();
+                    out.insert(
+                        id.clone(),
+                        TaskMeta {
+                            id,
+                            status,
+                            summary,
+                            message,
+                            checkpoint_capability_call,
+                        },
+                    );
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn tasks_for_worker_resume(
+        &self,
+        plugin_id: &str,
+        kind: &str,
+    ) -> Result<Vec<TaskMeta>, String> {
+        self.query(|db| {
+            let mut stmt = db
+                .prepare(
+                    "SELECT id, summary, json_extract(data,'$.input.message'), json_extract(data,'$.checkpoint.capabilityCall')
+                     FROM tasks
+                     WHERE plugin_id=? AND json_extract(summary,'$.kind')=?
+                       AND json_extract(summary,'$.status') IN ('waiting_input','interrupted')
+                     ORDER BY rowid DESC LIMIT 100",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![plugin_id, kind], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .map_err(err)?;
+            let mut tasks = Vec::new();
+            for row in rows {
+                let (id, raw_summary, message, checkpoint_capability_call) = row.map_err(err)?;
+                let summary: Value = serde_json::from_str(&raw_summary).map_err(err)?;
+                let status = summary["status"].as_str().unwrap_or_default().to_string();
+                tasks.push(TaskMeta {
+                    id,
+                    status,
+                    summary,
+                    message,
+                    checkpoint_capability_call,
+                });
+            }
+            Ok(tasks)
+        })
+    }
+
+    pub(crate) fn receipt_events_since(
+        &self,
+        plugin_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<TaskReceiptEvent>, String> {
+        self.query(|db| {
+            let mut stmt = db
+                .prepare(
+                    "SELECT seq, task_id, COALESCE(json_extract(snapshot,'$.status'),''), COALESCE(body,'')
+                     FROM task_events
+                     WHERE plugin_id=? AND seq>? AND body IS NOT NULL
+                     ORDER BY seq LIMIT 200",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![plugin_id, after_seq], |row| {
+                    Ok(TaskReceiptEvent {
+                        seq: row.get(0)?,
+                        task_id: row.get(1)?,
+                        status: row.get(2)?,
+                        body: row.get(3)?,
+                    })
+                })
+                .map_err(err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(err)
+        })
+    }
+
+    pub(crate) fn artifact_matches(
+        &self,
+        owner: &str,
+        target_kind: &str,
+        target_id: &str,
+    ) -> Result<HashMap<String, i64>, String> {
+        self.query(|db| {
+            let mut stmt = db
+                .prepare(
+                    "SELECT id, COALESCE(json_extract(summary,'$.updatedAt'), 0)
+                     FROM tasks
+                     WHERE plugin_id=?
+                       AND json_extract(summary,'$.artifact.target.kind')=?
+                       AND json_extract(summary,'$.artifact.target.id')=?
+                     ORDER BY rowid DESC LIMIT 100",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![owner, target_kind, target_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(err)?;
+            rows.collect::<Result<HashMap<_, _>, _>>().map_err(err)
+        })
+    }
 }
 
-pub(crate) fn handle_rpc(
+fn handle_rpc(
     db: &Connection,
     plugin: &str,
     method: &str,
@@ -398,14 +552,13 @@ pub(crate) fn handle_rpc(
                     .then(|| input["toolId"].as_str())
                     .flatten()
                     .map(str::to_owned),
-                worker_role: payload
-                    .pointer("/worker/role")
-                    .or_else(|| input.get("role"))
-                    .and_then(Value::as_str)
+                worker_role: (kind == crate::workers::AGENT_KIND)
+                    .then(|| input.get("role").and_then(Value::as_str))
+                    .flatten()
                     .map(str::to_owned),
-                worker_session_id: input
-                    .get("sessionId")
-                    .and_then(Value::as_str)
+                worker_session_id: (kind == crate::workers::AGENT_KIND)
+                    .then(|| input.get("sessionId").and_then(Value::as_str))
+                    .flatten()
                     .map(str::to_owned),
                 title: payload
                     .get("title")
@@ -525,9 +678,28 @@ pub(crate) fn handle_rpc(
                 if !available {
                     continue;
                 }
-                let blocked: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM worker_messages m JOIN worker_messages other ON other.session=m.session JOIN tasks t ON t.id=other.task WHERE m.task=? AND other.task!=m.task AND (json_extract(t.summary,'$.status') IN ('running','cancelling','waiting_input') OR (other.rowid<m.rowid AND json_extract(t.summary,'$.status')='queued')))", [&task.id], |r| r.get(0)).map_err(err)?;
-                if blocked {
-                    continue;
+                if let Some(worker_session) = task.worker_session_id.as_deref() {
+                    let blocked: bool = db
+                        .query_row(
+                            "SELECT EXISTS(
+                                SELECT 1 FROM tasks other
+                                WHERE json_extract(other.summary,'$.workerSessionId')=?1
+                                  AND other.id!=?2
+                                  AND (
+                                    json_extract(other.summary,'$.status') IN ('running','cancelling','waiting_input')
+                                    OR (
+                                      other.rowid < (SELECT rowid FROM tasks WHERE id=?2)
+                                      AND json_extract(other.summary,'$.status')='queued'
+                                    )
+                                  )
+                             )",
+                            params![worker_session, &task.id],
+                            |r| r.get(0),
+                        )
+                        .map_err(err)?;
+                    if blocked {
+                        continue;
+                    }
                 }
                 task = load(db, plugin, &task.id)?;
                 task.status = "running".into();
@@ -725,9 +897,24 @@ fn save(db: &Connection, task: &mut Task) -> Result<(), String> {
         return Err("Task input and checkpoint exceed the 12 MiB total limit.".into());
     }
     task.updated_at = unix_timestamp();
+    let body = if matches!(
+        task.status.as_str(),
+        "waiting_input" | "completed" | "failed" | "interrupted" | "cancelled"
+    ) {
+        Some(
+            task.error
+                .clone()
+                .unwrap_or_else(|| task.result.to_string())
+                .chars()
+                .take(4000)
+                .collect::<String>(),
+        )
+    } else {
+        None
+    };
     db.execute(
-        "INSERT INTO task_events(plugin_id,task_id,snapshot) VALUES(?,?,'{}')",
-        params![task.plugin_id, task.id],
+        "INSERT INTO task_events(plugin_id,task_id,snapshot,body) VALUES(?,?,'{}',?)",
+        params![task.plugin_id, task.id, body],
     )
     .map_err(err)?;
     task.cursor = db.last_insert_rowid() as u64;
@@ -737,16 +924,6 @@ fn save(db: &Connection, task: &mut Task) -> Result<(), String> {
     )
     .map_err(err)?;
     write_task(db, task)?;
-    if matches!(
-        task.status.as_str(),
-        "waiting_input" | "completed" | "failed" | "interrupted" | "cancelled"
-    ) {
-        let body = task
-            .error
-            .clone()
-            .unwrap_or_else(|| task.result.to_string());
-        db.execute("INSERT INTO worker_outbox SELECT ?,task,parent,?,? FROM worker_messages WHERE task=? AND parent IS NOT NULL",params![task.cursor as i64,task.status,body.chars().take(4000).collect::<String>(),task.id]).map_err(err)?;
-    }
     db.execute("DELETE FROM task_events WHERE plugin_id=?1 AND seq < (SELECT seq FROM task_events WHERE plugin_id=?1 ORDER BY seq DESC LIMIT 1 OFFSET 999)",[&task.plugin_id]).map_err(err)?;
     Ok(())
 }

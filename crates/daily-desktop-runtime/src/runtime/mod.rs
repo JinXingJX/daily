@@ -80,6 +80,11 @@ impl DailyRuntime {
             initial_settings.view,
         )
         .map_err(|error| format!("Failed to initialize workspace state: {error}"))?;
+        // Open migrated domain stores before TaskStore runs startup recovery so any
+        // newly interrupted task events land strictly after migrated outbox cursors.
+        let workers = crate::workers::WorkerStore::open(&project_root)?;
+        let capabilities = crate::capabilities::CapabilityStore::open(&project_root)?;
+        let tasks = crate::tasks::TaskStore::open(&project_root)?;
         let store = Arc::new(AgentStore {
             capability_handlers: Mutex::new(Default::default()),
             worker_dispatcher: Mutex::new(None),
@@ -90,7 +95,9 @@ impl DailyRuntime {
             agent_checkpoints: Arc::new(crate::agent_checkpoints::SqliteCheckpointStore::open(
                 &project_root,
             )?),
-            tasks: crate::tasks::TaskStore::open(&project_root)?,
+            tasks,
+            workers,
+            capabilities,
             mcp: Default::default(),
             harnesses: Default::default(),
             state: Mutex::new(app_state),

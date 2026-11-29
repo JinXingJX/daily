@@ -40,6 +40,8 @@ pub struct AgentStore {
     pub(crate) worktree_operations: std::sync::Arc<Mutex<()>>,
     pub(crate) agent_checkpoints: std::sync::Arc<crate::agent_checkpoints::SqliteCheckpointStore>,
     pub(crate) tasks: crate::tasks::TaskStore,
+    pub(crate) workers: crate::workers::WorkerStore,
+    pub(crate) capabilities: crate::capabilities::CapabilityStore,
     pub(crate) mcp: crate::mcp::McpServer,
     pub(crate) harnesses: crate::harness::HarnessManager,
     pub state: Mutex<AppState>,
