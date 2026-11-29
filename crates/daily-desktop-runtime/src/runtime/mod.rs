@@ -163,7 +163,7 @@ impl DailyRuntime {
         crate::workers::start_dispatcher(&self.handle);
         #[cfg(feature = "native-plugins")]
         commands::native_plugins::start_runner(&self.handle);
-        dispatch(self.handle.clone(), method, params).await
+        Box::pin(dispatch(self.handle.clone(), method, params)).await
     }
 }
 

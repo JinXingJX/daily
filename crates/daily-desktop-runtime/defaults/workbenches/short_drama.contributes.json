@@ -1,0 +1,420 @@
+{
+  "views": [
+    {
+      "id": "shortdrama.workbench",
+      "title": "短剧工坊",
+      "icon": "clapperboard"
+    }
+  ],
+  "tools": [
+    {
+      "id": "search_projects",
+      "title": "查找短剧项目",
+      "description": "Find short drama projects by title.",
+      "effect": "read",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list_objects",
+      "title": "列出场景和素材",
+      "description": "List scenes and takes with exact target IDs in a short drama project.",
+      "effect": "read",
+      "targetKind": "project",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact project reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "read_scene",
+      "title": "读取短剧场景",
+      "description": "Read the short drama scene, script and project revision.",
+      "effect": "read",
+      "targetKind": "scene",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact scene reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "read_take",
+      "title": "读取素材信息",
+      "description": "Read metadata for a selected take.",
+      "effect": "read",
+      "targetKind": "take",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact take reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "create_proposal",
+      "title": "保存短剧提案",
+      "description": "Save a script or storyboard proposal. Script needs script text. Storyboard needs staging, light and shots with seconds, scale, camera, visual, dialogues, sound and characters.",
+      "effect": "proposal",
+      "targetKind": "scene",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact scene reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "script",
+              "storyboard"
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "script": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "storyboard": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "target",
+          "kind",
+          "revision"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "review_take",
+      "title": "审片",
+      "description": "Start frame sampling and take review workflow.",
+      "effect": "workflow",
+      "targetKind": "take",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact take reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "instruction": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "start_production",
+      "title": "启动自动制片",
+      "description": "Start the project's durable production workflow. Leave generateImages false unless image generation was requested.",
+      "effect": "workflow",
+      "targetKind": "project",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact project reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "generateImages": {
+            "type": "boolean"
+          },
+          "sourceEpisodeId": {
+            "type": "string"
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "targetSeconds": {
+                "type": "integer"
+              },
+              "profile": {
+                "enum": [
+                  "generic",
+                  "h3",
+                  "seedance",
+                  "action"
+                ]
+              },
+              "generateImages": {
+                "type": "boolean"
+              },
+              "generateBoards": {
+                "type": "boolean"
+              },
+              "bundle": {
+                "type": "boolean"
+              },
+              "maxModelCalls": {
+                "type": "integer"
+              },
+              "maxImageCalls": {
+                "type": "integer"
+              },
+              "maxRepairs": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          },
+          "model": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "authConfigId": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "useDefaultModel": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "generate_boards",
+      "title": "生成故事板图片",
+      "description": "Render storyboard pages from the current scene. Each page uses a paid image call. Obtain the user’s approval before invoking.",
+      "effect": "workflow",
+      "targetKind": "scene",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact scene reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "script",
+      "title": "短剧剧本",
+      "summary": "从指定场景撰写或修改剧本",
+      "tags": [
+        "短剧",
+        "剧本",
+        "script"
+      ],
+      "body": "先读取场景。核对本场目标、说话者和台词。用可见动作表达心理活动。区分对白、内心独白和画外音。将修订保存为提案。"
+    },
+    {
+      "id": "storyboard",
+      "title": "短剧分镜",
+      "summary": "按剧本设计镜头、站位和光线",
+      "tags": [
+        "短剧",
+        "分镜",
+        "storyboard"
+      ],
+      "body": "读取现有剧本。明确站位、轴线、固定光线和镜头目的。保留台词，区分口播、内心独白和画外音。镜头给出演出时长、景别、运镜、画面和声音。"
+    },
+    {
+      "id": "review",
+      "title": "短剧审片",
+      "summary": "基于素材证据列出问题",
+      "tags": [
+        "短剧",
+        "审片",
+        "take"
+      ],
+      "body": "定位具体素材后发起审片。报告可见证据和具体时间，区分确定问题与疑点。说明抽帧无法验证的内容。"
+    }
+  ],
+  "skills": [
+    {
+      "id": "short-drama-production",
+      "name": "Short drama production",
+      "description": "Translate creative direction into production steps and reviewable proposals.",
+      "path": "skills/short-drama-production/SKILL.md"
+    }
+  ]
+}

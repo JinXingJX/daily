@@ -35,6 +35,8 @@ struct CachedComponent {
 static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
 static COMPONENT_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedComponent>>> = OnceLock::new();
 static CAPACITY: Semaphore = Semaphore::const_new(4);
+static WORKBENCH_CAPACITY: Semaphore = Semaphore::const_new(4);
+const WORKBENCH_READY_TOKEN: &str = "builtin-workbench";
 
 struct Host {
     app: RuntimeContext,
@@ -104,31 +106,97 @@ pub(crate) fn start_runner(app: &RuntimeContext) {
     if runner.is_some() {
         return;
     }
+    // Synchronously mark enabled built-in workbenches ready before any command executes
+    // so immediate capability / worker calls never hit a startup race.
+    register_enabled_workbenches(&app.store);
+
     let store = Arc::downgrade(&app.store);
+    let task_notify = app.store.tasks.notify_handle();
     let emit = app.emit_event.clone();
     *runner = Some(tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut activated = HashSet::new();
+        let mut activated_wasm = HashSet::new();
+        let mut activated_workbenches = HashSet::new();
         loop {
-            tick.tick().await;
             let Some(store) = store.upgrade() else {
                 break;
             };
             let app = RuntimeContext::new(store.clone(), emit.clone());
-            let manifests = match store.state.lock() {
-                Ok(state) => state.plugins.installed_manifests(),
-                Err(_) => continue,
+            let manifests = store
+                .state
+                .lock()
+                .ok()
+                .map(|state| state.plugins.installed_manifests());
+            let Some(manifests) = manifests else {
+                drop(app);
+                drop(store);
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = task_notify.notified() => {}
+                }
+                continue;
             };
-            let mut enabled = HashSet::new();
-            for manifest in manifests.into_iter().filter(|manifest| {
-                manifest.enabled
-                    && manifest
-                        .entry
-                        .as_ref()
-                        .is_some_and(|entry| entry.ends_with(".wasm"))
-            }) {
+            let mut enabled_wasm = HashSet::new();
+            let mut enabled_workbenches = HashSet::new();
+            for manifest in manifests.into_iter().filter(|manifest| manifest.enabled) {
                 let owner = manifest.identifier;
+                if crate::plugins::workbenches::is_native_workbench(&owner) {
+                    let tools: Vec<_> = manifest
+                        .contributes
+                        .tools()
+                        .iter()
+                        .map(|tool| tool.id.clone())
+                        .collect();
+                    let kinds = crate::plugins::workbenches::task_kinds(&owner);
+                    if kinds.is_empty() {
+                        continue;
+                    }
+                    enabled_workbenches.insert(owner.clone());
+                    if !activated_workbenches.contains(&owner)
+                        && crate::capabilities::ready(
+                            &store,
+                            &owner,
+                            serde_json::json!({
+                                "token": WORKBENCH_READY_TOKEN,
+                                "tools": tools,
+                            }),
+                        )
+                        .is_ok()
+                    {
+                        activated_workbenches.insert(owner.clone());
+                    }
+                    // Drain available queued tasks up to workbench concurrency capacity.
+                    while let Ok(permit) = WORKBENCH_CAPACITY.try_acquire() {
+                        match invoke_host(
+                            &app,
+                            &owner,
+                            "tasks.claim",
+                            serde_json::json!({"kinds": kinds}),
+                        )
+                        .await
+                        {
+                            Ok(claim) if !claim.is_null() => {
+                                let app = app.clone();
+                                let owner = owner.clone();
+                                tokio::spawn(async move {
+                                    let _permit = permit;
+                                    finish_workbench_claim(app, owner, claim).await;
+                                });
+                            }
+                            _ => break,
+                        }
+                    }
+                    continue;
+                }
+
+                if !manifest
+                    .entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.ends_with(".wasm"))
+                {
+                    continue;
+                }
                 let tools: Vec<_> = manifest
                     .contributes
                     .tools()
@@ -142,8 +210,8 @@ pub(crate) fn start_runner(app: &RuntimeContext) {
                 if kinds.is_empty() {
                     continue;
                 }
-                enabled.insert(owner.clone());
-                if !activated.contains(&owner) {
+                enabled_wasm.insert(owner.clone());
+                if !activated_wasm.contains(&owner) {
                     let result = dispatch(
                         app.clone(),
                         owner.clone(),
@@ -165,7 +233,7 @@ pub(crate) fn start_runner(app: &RuntimeContext) {
                     {
                         continue;
                     }
-                    activated.insert(owner.clone());
+                    activated_wasm.insert(owner.clone());
                 }
                 if let Ok(claim) = invoke_host(
                     &app,
@@ -180,8 +248,8 @@ pub(crate) fn start_runner(app: &RuntimeContext) {
                     }
                 }
             }
-            activated.retain(|owner| {
-                if enabled.contains(owner) {
+            activated_wasm.retain(|owner| {
+                if enabled_wasm.contains(owner) {
                     true
                 } else {
                     let _ = crate::capabilities::ready(
@@ -194,8 +262,108 @@ pub(crate) fn start_runner(app: &RuntimeContext) {
                     false
                 }
             });
+            activated_workbenches.retain(|owner| {
+                if enabled_workbenches.contains(owner) {
+                    true
+                } else {
+                    let _ = crate::capabilities::ready(
+                        &store,
+                        owner,
+                        serde_json::json!({
+                            "token": WORKBENCH_READY_TOKEN, "tools": [],
+                        }),
+                    );
+                    false
+                }
+            });
+            drop(app);
+            drop(store);
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = task_notify.notified() => {}
+            }
         }
     }));
+}
+
+fn register_enabled_workbenches(store: &AgentStore) {
+    let manifests = match store.state.lock() {
+        Ok(state) => state.plugins.installed_manifests(),
+        Err(_) => return,
+    };
+    for manifest in manifests.into_iter().filter(|manifest| {
+        manifest.enabled && crate::plugins::workbenches::is_native_workbench(&manifest.identifier)
+    }) {
+        let tools: Vec<_> = manifest
+            .contributes
+            .tools()
+            .iter()
+            .map(|tool| tool.id.clone())
+            .collect();
+        let _ = crate::capabilities::ready(
+            store,
+            &manifest.identifier,
+            serde_json::json!({
+                "token": WORKBENCH_READY_TOKEN,
+                "tools": tools,
+            }),
+        );
+    }
+}
+
+async fn finish_workbench_claim(app: RuntimeContext, owner: String, claim: Value) {
+    let task_id = claim["task"]["id"].clone();
+    let lease_token = claim["leaseToken"].clone();
+    let hb_app = app.clone();
+    let hb_owner = owner.clone();
+    let hb_task_id = task_id.clone();
+    let hb_lease_token = lease_token.clone();
+    let heartbeat = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let _ = invoke_host(
+                &hb_app,
+                &hb_owner,
+                "tasks.heartbeat",
+                serde_json::json!({
+                    "taskId": hb_task_id,
+                    "leaseToken": hb_lease_token,
+                }),
+            )
+            .await;
+        }
+    });
+
+    let reply = crate::plugins::workbenches::execute_claim(app.clone(), owner.clone(), claim).await;
+    heartbeat.abort();
+
+    let outcome = match reply {
+        Ok(reply)
+            if matches!(
+                reply["status"].as_str(),
+                Some("completed" | "failed" | "waiting_input" | "cancelled")
+            ) =>
+        {
+            reply
+        }
+        Ok(result) => serde_json::json!({ "status": "completed", "result": result }),
+        Err(error) => serde_json::json!({ "status": "failed", "error": error }),
+    };
+    let _ = invoke_host(
+        &app,
+        &owner,
+        "tasks.finish",
+        serde_json::json!({
+            "taskId": task_id,
+            "leaseToken": lease_token,
+            "status": outcome["status"],
+            "result": outcome["result"],
+            "error": outcome["error"],
+        }),
+    )
+    .await;
 }
 
 async fn finish_claim(app: &RuntimeContext, owner: &str, claim: Value) {
@@ -238,7 +406,7 @@ async fn invoke_host(
     method: &str,
     payload: Value,
 ) -> Result<Value, String> {
-    plugin_host_rpc(
+    Box::pin(plugin_host_rpc(
         app.clone(),
         PluginHostRpcInput {
             plugin_id: plugin.into(),
@@ -246,7 +414,7 @@ async fn invoke_host(
             payload,
         },
         &app.store,
-    )
+    ))
     .await
     .map_err(|error| error.to_string())
 }

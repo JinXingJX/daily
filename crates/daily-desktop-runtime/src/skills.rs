@@ -71,11 +71,15 @@ pub(crate) fn get(store: &AgentStore, plugin_ids: &[String], id: &str) -> Result
                 .iter()
                 .find(|skill| skill.id == key)
                 .ok_or("Skill is unavailable to this agent.")?;
-            read_plugin_skill_markdown(
-                &root.ok_or("Plugin skill directory is unavailable.")?,
-                manifest_dir.as_deref(),
-                &skill.path,
-            )?
+            if let Some(embedded) = crate::plugins::builtin_skill_markdown(owner, &skill.id) {
+                embedded.to_owned()
+            } else {
+                read_plugin_skill_markdown(
+                    &root.ok_or("Plugin skill directory is unavailable.")?,
+                    manifest_dir.as_deref(),
+                    &skill.path,
+                )?
+            }
         }
         "prompt" => plugin
             .contributes
@@ -251,31 +255,38 @@ pub(crate) fn sync_projected_skills(
         }
 
         // 3. Explicit plugin skill contributions -> SKILL.md
-        if let Some((plugin_root, manifest_dir)) = plugin_dirs.get(&plugin.identifier) {
-            for skill in plugin.contributes.skills() {
-                let Ok(raw_body) =
+        for skill in plugin.contributes.skills() {
+            let raw_body = if let Some(embedded) =
+                crate::plugins::builtin_skill_markdown(&plugin.identifier, &skill.id)
+            {
+                embedded.to_owned()
+            } else if let Some((plugin_root, manifest_dir)) = plugin_dirs.get(&plugin.identifier) {
+                let Ok(body) =
                     read_plugin_skill_markdown(plugin_root, manifest_dir.as_deref(), &skill.path)
                 else {
                     continue;
                 };
-                let skill_slug = slugify(&skill.id);
-                let source = format!("plugin-skill:{}/{}", plugin.identifier, skill.id);
-                let slug = unique_slug(
-                    root,
-                    &mut written_slugs,
-                    format!("daily-skill-{plugin_slug}-{skill_slug}"),
-                    &source,
-                )?;
-                let content = ensure_frontmatter(&slug, &skill.description, &raw_body);
-                let path = write_skill_md(root, &slug, &content, &source)?;
-                skills.push(ProjectedSkillView {
-                    id: slug,
-                    name: skill.name.clone(),
-                    description: skill.description.clone(),
-                    source,
-                    path: path.display().to_string(),
-                });
-            }
+                body
+            } else {
+                continue;
+            };
+            let skill_slug = slugify(&skill.id);
+            let source = format!("plugin-skill:{}/{}", plugin.identifier, skill.id);
+            let slug = unique_slug(
+                root,
+                &mut written_slugs,
+                format!("daily-skill-{plugin_slug}-{skill_slug}"),
+                &source,
+            )?;
+            let content = ensure_frontmatter(&slug, &skill.description, &raw_body);
+            let path = write_skill_md(root, &slug, &content, &source)?;
+            skills.push(ProjectedSkillView {
+                id: slug,
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                source,
+                path: path.display().to_string(),
+            });
         }
     }
 

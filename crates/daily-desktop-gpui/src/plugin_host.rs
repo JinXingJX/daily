@@ -147,6 +147,47 @@ impl PluginHost {
         let _ = self.compare_and_swap(key, lease, None).await;
         result
     }
+
+    /// Submits a durable plugin task and awaits its terminal snapshot.
+    pub async fn run_task(
+        &self,
+        kind: &str,
+        title: &str,
+        scope: &str,
+        exclusive_key: Option<&str>,
+        input: Value,
+    ) -> Result<Value, String> {
+        let mut payload = json!({
+            "kind": kind,
+            "title": title,
+            "scope": scope,
+            "requestKey": uuid::Uuid::new_v4().to_string(),
+            "input": input,
+        });
+        if let Some(key) = exclusive_key {
+            payload["exclusiveKey"] = json!(key);
+        }
+        let submitted: Value = self.call("tasks.submit", payload).await?;
+        let task_id = submitted["id"]
+            .as_str()
+            .ok_or("任务提交未返回有效 ID。")?
+            .to_owned();
+        for _ in 0..2000 {
+            let task: Value = self.call("tasks.get", json!({ "taskId": task_id })).await?;
+            match task["status"].as_str() {
+                Some("completed") => return Ok(task["result"].clone()),
+                Some("failed" | "cancelled" | "interrupted") => {
+                    return Err(task["error"]
+                        .as_str()
+                        .unwrap_or("后台 AI 任务未能完成，请在任务收件箱中查看或重试。")
+                        .to_owned());
+                }
+                Some("waiting_input") => return Ok(task),
+                _ => tokio::time::sleep(std::time::Duration::from_millis(300)).await,
+            }
+        }
+        Err("后台任务仍在运行，请在任务收件箱中查看进度。".into())
+    }
 }
 
 pub fn valid_component(id: &str) -> bool {

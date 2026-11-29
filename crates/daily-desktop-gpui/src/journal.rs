@@ -66,6 +66,7 @@ pub struct Journal {
     editing: Option<Entry>,
     loading: bool,
     saving: bool,
+    ai_busy: Option<&'static str>,
     error: Option<String>,
     exported: Option<String>,
     invalid_files: usize,
@@ -92,6 +93,7 @@ impl Journal {
             editing: None,
             loading: true,
             saving: false,
+            ai_busy: None,
             error: None,
             exported: None,
             invalid_files: 0,
@@ -101,7 +103,7 @@ impl Journal {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.loading || self.saving
+        self.loading || self.saving || self.ai_busy.is_some()
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -308,6 +310,184 @@ impl Journal {
             });
         })
         .detach();
+    }
+
+    fn run_ai(&mut self, kind: &'static str, label: &'static str, cx: &mut Context<Self>) {
+        if self.saving || self.ai_busy.is_some() {
+            return;
+        }
+        if self.has_unsaved_changes(cx) {
+            self.error = Some("请先保存当前日记修改，再运行 AI 分析。".into());
+            cx.notify();
+            return;
+        }
+        let Some(entry) = self.editing.clone() else {
+            return;
+        };
+        if !self.entries.iter().any(|item| item.id == entry.id) {
+            self.error = Some("请先保存这篇新日记，再运行 AI 分析。".into());
+            cx.notify();
+            return;
+        }
+        self.ai_busy = Some(label);
+        self.error = None;
+        let host = self.host.clone();
+        let entry_id = entry.id.clone();
+        let task = self.background.spawn(async move {
+            host.run_task(
+                kind,
+                label,
+                &entry_id,
+                Some(&format!("{entry_id}:{kind}")),
+                json!({
+                    "entryId": entry_id,
+                    "language": "zh-CN",
+                }),
+            )
+            .await?;
+            let updated: Entry = host.read_json(&format!("entries/{entry_id}.json")).await?;
+            Ok::<_, String>(updated)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            let _ = view.update(cx, |journal, cx| {
+                journal.ai_busy = None;
+                match result {
+                    Ok(updated) => {
+                        journal.entries.retain(|old| old.id != updated.id);
+                        journal.entries.push(updated.clone());
+                        journal
+                            .entries
+                            .sort_by_key(|item| std::cmp::Reverse(item.created_at));
+                        if journal
+                            .editing
+                            .as_ref()
+                            .is_some_and(|current| current.id == updated.id)
+                        {
+                            journal.editing = Some(updated);
+                        }
+                    }
+                    Err(error) => journal.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn insights_panel(&self, entry: &Entry) -> Option<gpui::Div> {
+        let insights = entry.additional.get("insights")?.as_object()?;
+        let t = ui::t();
+        let mut cards = Vec::new();
+        if let Some(summary) = insights
+            .get("summary")
+            .and_then(|v| v["summary"].as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            let points: Vec<String> = insights["summary"]["points"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|s| format!("· {s}"))
+                .collect();
+            cards.push(
+                ui::paper()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .px(px(24.))
+                    .py(px(18.))
+                    .child(ui::label("AI 摘要 SUMMARY"))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(22.))
+                            .child(summary.to_owned()),
+                    )
+                    .children(points.into_iter().map(|p| {
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(rgb(t.ink_2))
+                            .child(p)
+                    })),
+            );
+        }
+        if let Some(body) = insights
+            .get("social")
+            .and_then(|v| v["body"].as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            let title = insights["social"]["title"].as_str().unwrap_or("");
+            cards.push(
+                ui::paper()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .px(px(24.))
+                    .py(px(18.))
+                    .child(ui::label("社交草稿 SOCIAL DRAFT"))
+                    .when(!title.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title.to_owned()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(22.))
+                            .child(body.to_owned()),
+                    ),
+            );
+        }
+        if let Some(todos) = insights
+            .get("todos")
+            .and_then(|v| v["todos"].as_array())
+            .filter(|arr| !arr.is_empty())
+        {
+            cards.push(
+                ui::paper()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .px(px(24.))
+                    .py(px(18.))
+                    .child(ui::label("待办与复查 TODOS"))
+                    .children(todos.iter().filter_map(|item| {
+                        let title = item["title"].as_str()?;
+                        let kind = item["kind"].as_str().unwrap_or("plan");
+                        let due = item["due"].as_str().unwrap_or("");
+                        let evidence = item["evidence"].as_str().unwrap_or("");
+                        let heading = if due.is_empty() {
+                            format!("[{kind}] {title}")
+                        } else {
+                            format!("[{kind}] {title} · {due}")
+                        };
+                        Some(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(div().text_size(px(13.)).child(heading))
+                                .when(!evidence.is_empty(), |row| {
+                                    row.child(ui::muted(format!("依据：{evidence}")))
+                                }),
+                        )
+                    })),
+            );
+        }
+        if cards.is_empty() {
+            return None;
+        }
+        Some(div().flex().flex_col().gap(px(12.)).children(cards))
     }
 
     fn heatmap(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -541,7 +721,54 @@ impl Render for Journal {
                 ui::dyed("save-journal", "保存")
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
             };
+            let ai_running = self.ai_busy.is_some();
+            let ai_bar = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(save)
+                .child(ui::key("reset-journal", "放弃编辑").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if this.saving {
+                            return;
+                        }
+                        if let Some(entry) = &this.editing {
+                            this.title
+                                .update(cx, |title, cx| title.set_text(entry.title.clone(), cx));
+                            this.body
+                                .update(cx, |body, cx| body.set_text(entry.body.clone(), cx));
+                            this.error = None;
+                            cx.notify();
+                        }
+                    },
+                )))
+                .child(if ai_running {
+                    ui::key_off("journal-ai-summary", "AI 摘要")
+                } else {
+                    ui::key("journal-ai-summary", "AI 摘要").on_click(cx.listener(
+                        |this, _, _, cx| this.run_ai("journal.summary", "生成日记摘要", cx),
+                    ))
+                })
+                .child(if ai_running {
+                    ui::key_off("journal-ai-social", "社交草稿")
+                } else {
+                    ui::key("journal-ai-social", "社交草稿").on_click(cx.listener(
+                        |this, _, _, cx| this.run_ai("journal.social", "生成社交草稿", cx),
+                    ))
+                })
+                .child(if ai_running {
+                    ui::key_off("journal-ai-todos", "提取待办")
+                } else {
+                    ui::key("journal-ai-todos", "提取待办").on_click(cx.listener(
+                        |this, _, _, cx| this.run_ai("journal.todos", "提取待办事项", cx),
+                    ))
+                });
+            let insights = self.insights_panel(entry);
             editor = editor
+                .when_some(self.ai_busy, |view, label| {
+                    view.child(ui::working("journal-ai-working", label))
+                })
                 .child(
                     ui::paper()
                         .flex()
@@ -565,21 +792,8 @@ impl Render for Journal {
                         )
                         .child(div().text_size(px(16.)).child(self.body.clone())),
                 )
-                .child(div().flex().gap(px(8.)).child(save).child(
-                    ui::key("reset-journal", "放弃编辑").on_click(cx.listener(|this, _, _, cx| {
-                        if this.saving {
-                            return;
-                        }
-                        if let Some(entry) = &this.editing {
-                            this.title
-                                .update(cx, |title, cx| title.set_text(entry.title.clone(), cx));
-                            this.body
-                                .update(cx, |body, cx| body.set_text(entry.body.clone(), cx));
-                            this.error = None;
-                            cx.notify();
-                        }
-                    })),
-                ));
+                .child(ai_bar)
+                .when_some(insights, |view, panel| view.child(panel));
         } else if self.loading {
             editor = editor.child(ui::working("journal-loading", "LOADING"));
         } else {

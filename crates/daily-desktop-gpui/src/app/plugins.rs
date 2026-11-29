@@ -246,12 +246,25 @@ impl Daily {
                 } else {
                     ("OFF", t.status_idle)
                 };
+                let tool_count = plugin.contributes.tools.len();
+                let skill_count = plugin.contributes.skills.len();
+                let prompt_count = plugin.contributes.prompts.len();
                 let kind = if native {
-                    "原生扩展"
+                    if tool_count > 0 || skill_count > 0 {
+                        format!("原生扩展 · {tool_count} 工具 · {skill_count} 技能")
+                    } else {
+                        "原生扩展".into()
+                    }
                 } else if builtin.is_some() || plugin.built_in {
-                    "内置插件"
+                    if tool_count > 0 || skill_count > 0 {
+                        format!(
+                            "内置原生工作台 · {tool_count} 工具 · {skill_count} 技能 · {prompt_count} 模板"
+                        )
+                    } else {
+                        "内置插件".into()
+                    }
                 } else {
-                    "插件 · 待移植"
+                    "插件 · 待移植".into()
                 };
                 let group = SharedString::from(format!("plugin-row-{plugin_id}"));
                 let remove = ui::key(

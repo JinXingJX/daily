@@ -26,7 +26,7 @@ GPUI windows ──▶ workspace registry
 | `crates/daily-desktop-runtime/src/tasks.rs` | Durable SQLite task queue (`.daily/tasks.sqlite3`), leases, checkpoints, ordered events and operation results (bootstrapped via canonical `db.rs`) |
 | `crates/daily-agent-core/` | Standalone host-agnostic SDK: model interface, loop, async tools, transcripts, compaction, events, budgets, sub-agents and pause/resume state; no HTTP, provider, or desktop dependency |
 | `crates/daily-agent-providers/` | Native model adapters and HTTP transports; `ProviderModel` binds them to the core contract; Codex CLI login requires the optional `login` feature |
-| `crates/daily-desktop-runtime/` | Desktop `runtime/`, `state/`, `agent/` (`runner.rs`, turns/planning/composition/hooks/workspace tools), `plugins/` (manifests, Wasm `native.rs`, host RPC), `workers/` (`.daily/workers.sqlite3`), `capabilities.rs` (`.daily/capabilities.sqlite3`), `mcp/`, `harness/`, `boards.rs`, `settings/`, `db.rs`, `net/` (HTTP + SSRF), and `fs_utils/` |
+| `crates/daily-desktop-runtime/` | Desktop `runtime/`, `state/`, `agent/` (`runner.rs`, turns/planning/composition/hooks/workspace tools), `plugins/` (manifests, built-in native `workbenches/`, Wasm `native.rs`, host RPC), `workers/` (`.daily/workers.sqlite3`), `capabilities.rs` (`.daily/capabilities.sqlite3`), `mcp/`, `harness/`, `boards.rs`, `settings/`, `db.rs`, `net/` (HTTP + SSRF), and `fs_utils/` |
 
 ## Process model
 
@@ -90,7 +90,7 @@ The SDK CI job tests default features on Linux, macOS and Windows. `npm run pack
 
 ## Plugins
 
-Plugins are installed per workspace (`.daily/plugins.json`). GPUI provides native workbenches for Writer, Timeline, Journal and Short Drama. These use the original plugin IDs and storage. Installable extensions provide WebAssembly components with declared views, task kinds and agent tools.
+Plugins are installed per workspace (`.daily/plugins.json`). GPUI provides native workbenches for Writer, Timeline, Journal and Short Drama; these share the original plugin IDs and storage while registering their full tools, embedded Skills, prompt templates, and durable AI task pipelines natively in `daily-desktop-runtime`. Installable extensions provide WebAssembly components with declared views, task kinds and agent tools.
 
 - **Views** are rendered by GPUI from declarative components. The sidecar activates extensions and handles their background dispatch independently of views.
 - **Host API**: every call is a plugin RPC dispatched by `plugins/rpc/mod.rs`. There is no per-capability permission system: an enabled plugin can call every method, so plugins are trusted code. The host still enforces enablement, path sandboxing, payload and collection limits, atomic writes, and the network guard.

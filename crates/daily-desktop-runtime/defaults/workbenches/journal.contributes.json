@@ -1,0 +1,247 @@
+{
+  "views": [
+    {
+      "id": "journal.main",
+      "title": "Journal · 日记",
+      "icon": "notebook-pen"
+    }
+  ],
+  "tools": [
+    {
+      "id": "search_entries",
+      "title": "查找日记",
+      "description": "Find journal entries by date, title or body keywords.",
+      "effect": "read",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "read_entry",
+      "title": "读取日记",
+      "description": "Read a journal entry and its revision.",
+      "effect": "read",
+      "targetKind": "entry",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact entry reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "create_entry",
+      "title": "写日记",
+      "description": "Write and save a diary entry in the journal. Supply the complete first-person body. Omit date for today's local date.",
+      "effect": "write",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "body"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "append_entry",
+      "title": "追加日记",
+      "description": "Append the text to the selected diary entry. Read its revision first.",
+      "effect": "write",
+      "targetKind": "entry",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact entry reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "revision",
+          "body"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "save_insight",
+      "title": "保存日记整理结果",
+      "description": "Save a summary, social draft or follow-ups on an existing entry.",
+      "effect": "write",
+      "targetKind": "entry",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact entry reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "social",
+              "todos"
+            ]
+          },
+          "insight": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "target",
+          "revision",
+          "mode",
+          "insight"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "write",
+      "title": "日记写作",
+      "summary": "根据素材写日记或保存现有原文",
+      "tags": [
+        "日记",
+        "journal",
+        "diary"
+      ],
+      "body": "用用户的语言和第一人称。具体事件、情绪和结果以用户提供的素材为准。用户要求保存现有原文时保留标题、段落和措辞。没有另指定日期时使用本地日期。要求写日记时调用创建工具。"
+    },
+    {
+      "id": "summary",
+      "title": "日记摘要",
+      "summary": "从日记提取摘要和要点",
+      "tags": [
+        "日记",
+        "summary"
+      ],
+      "body": "读取原文并保留不确定性。摘要调用 save_insight，mode=summary，传入 {\"summary\":\"简短摘要\",\"points\":[\"要点\"]}，使用读取时的 revision。"
+    },
+    {
+      "id": "social",
+      "title": "日记社交草稿",
+      "summary": "提炼可由用户审阅的社交文案",
+      "tags": [
+        "日记",
+        "social"
+      ],
+      "body": "去除可识别个人信息。保留作者视角。mode=social，传入 {\"title\":\"标题\",\"body\":\"正文\",\"imagePrompt\":\"配图提示\",\"gaps\":[{\"text\":\"缺口\",\"action\":\"find|write|image\",\"query\":\"搜索词或问题\"}]}。"
+    },
+    {
+      "id": "todos",
+      "title": "日记待办",
+      "summary": "提取计划、验证事项和预测复盘",
+      "tags": [
+        "日记",
+        "todos"
+      ],
+      "body": "按计划、验证、预测分类，仅保留原文可支持的行动。mode=todos，传入 {\"todos\":[{\"title\":\"动作\",\"kind\":\"plan|verify|prediction\",\"due\":\"YYYY-MM-DD 或空字符串\",\"evidence\":\"原文逐字片段\"}]}。"
+    }
+  ],
+  "skills": [
+    {
+      "id": "journal-editor",
+      "name": "Journal editor",
+      "description": "Develop private journal entries into useful drafts and follow-ups.",
+      "path": "skills/journal-editor/SKILL.md"
+    }
+  ]
+}

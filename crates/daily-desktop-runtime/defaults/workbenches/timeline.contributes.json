@@ -1,0 +1,236 @@
+{
+  "views": [
+    {
+      "id": "timeline.dashboard",
+      "title": "交易 Timeline",
+      "icon": "chart-candlestick"
+    }
+  ],
+  "tools": [
+    {
+      "id": "search_events",
+      "title": "查找市场事件",
+      "description": "Find timeline events by title, category or symbol.",
+      "effect": "read",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "read_event",
+      "title": "读取事件证据",
+      "description": "Read a timeline event, source links, previous evidence and revision.",
+      "effect": "read",
+      "targetKind": "event",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact event reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "save_analysis",
+      "title": "保存事件分析",
+      "description": "Save evidence-based analysis on an existing event. Evidence URLs must come from verified event sources.",
+      "effect": "write",
+      "targetKind": "event",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact event reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "marketReaction": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "mixed",
+              "neutral"
+            ]
+          },
+          "confidence": {
+            "type": "number"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title",
+                "url"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "target",
+          "revision",
+          "summary",
+          "marketReaction",
+          "verdict",
+          "confidence",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "start_discovery",
+      "title": "扫描市场事件",
+      "description": "Start the timeline's durable market-news discovery workflow.",
+      "effect": "workflow",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "analyze_event",
+      "title": "分析市场事件",
+      "description": "Fetch configured source evidence, run the event analysis workflow and save its result to the timeline.",
+      "effect": "workflow",
+      "targetKind": "event",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact event reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "verify",
+      "title": "事件核查",
+      "summary": "核对事件时间、来源和事实是否成立",
+      "tags": [
+        "市场",
+        "事件",
+        "evidence"
+      ],
+      "body": "先读取事件和来源。区分计划发布时间、实际发生和市场传言。引用可追溯证据。证据不足时明确缺口。"
+    },
+    {
+      "id": "impact",
+      "title": "市场事件影响分析",
+      "summary": "分析事件后的反应和不确定性",
+      "tags": [
+        "市场",
+        "影响",
+        "analysis"
+      ],
+      "body": "区分已观察的市场反应与推断，避免把时间先后当因果。注明证据和置信度，使用事件版本保存分析。"
+    }
+  ],
+  "skills": [
+    {
+      "id": "market-evidence",
+      "name": "Market evidence",
+      "description": "Scan configured sources and explain the evidence behind market events.",
+      "path": "skills/market-evidence/SKILL.md"
+    }
+  ]
+}

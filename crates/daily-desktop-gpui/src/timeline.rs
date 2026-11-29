@@ -168,6 +168,53 @@ impl Timeline {
         self.request(None, cx);
     }
 
+    fn run_cycle(&mut self, analyze_event_id: Option<String>, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let host = self.host.clone();
+        let title = if analyze_event_id.is_some() {
+            "核查市场事件"
+        } else {
+            "扫描市场动态"
+        };
+        let scope = analyze_event_id.clone().unwrap_or_else(|| "market".into());
+        let input = match &analyze_event_id {
+            Some(id) => json!({ "options": { "analyzeEventId": id } }),
+            None => json!({ "options": { "forceDiscovery": true } }),
+        };
+        let request = self.background.spawn(async move {
+            host.run_task(
+                "timeline.cycle",
+                title,
+                &scope,
+                Some("timeline.cycle"),
+                input,
+            )
+            .await?;
+            let state = host.storage(STATE_KEY).await?;
+            Ok::<_, String>(events(&state))
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = request
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                match result {
+                    Ok(events) => view.events = events,
+                    Err(error) => view.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn add(&mut self, cx: &mut Context<Self>) {
         let event = manual_event(
             self.title.read(cx).text(),
@@ -398,9 +445,20 @@ impl Timeline {
                     .children(event.source_urls.iter().map(|url| evidence_row(url, url))),
             )
             .when(event.status != "dismissed", |view| {
+                let analyze_id = id.clone();
                 view.child(
                     div()
                         .flex()
+                        .gap(px(8.))
+                        .child(if self.busy {
+                            ui::key_off("analyze-event", "AI 核查分析")
+                        } else {
+                            ui::dyed("analyze-event", "AI 核查分析").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.run_cycle(Some(analyze_id.clone()), cx);
+                                },
+                            ))
+                        })
                         .child(ui::key("dismiss-event", "移出时间线").on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.request(Some(Update::Dismiss(id.clone())), cx);
@@ -432,7 +490,7 @@ fn event_state(status: &str) -> (&'static str, u32) {
     match status {
         "waiting" => ("WAITING", t.status_pending),
         "analyzing" => ("ANALYZING", t.status_online),
-        "completed" => ("DONE", t.status_online),
+        "completed" | "analyzed" => ("DONE", t.status_online),
         "failed" => ("ERROR", t.status_error),
         "dismissed" => ("DISMISSED", t.ink_3),
         _ => ("SCHEDULED", t.ink_3),
@@ -616,6 +674,12 @@ impl Render for Timeline {
             .flex_col()
             .child(
                 ui::workbench_header(Cat::Slate, "交易 Timeline")
+                    .child(if self.busy {
+                        ui::key_off("timeline-discover", "AI 扫描发现")
+                    } else {
+                        ui::key("timeline-discover", "AI 扫描发现")
+                            .on_click(cx.listener(|this, _, _, cx| this.run_cycle(None, cx)))
+                    })
                     .child(
                         ui::key("timeline-reload", "刷新")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),

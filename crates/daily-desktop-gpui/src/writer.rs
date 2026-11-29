@@ -50,6 +50,30 @@ struct Document {
     base: Option<String>,
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Proposal {
+    id: String,
+    title: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    changes: Vec<ProposalChange>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProposalChange {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    after: String,
+    #[serde(default)]
+    create_chapter: Option<Value>,
+}
+
 pub struct Writer {
     host: PluginHost,
     background: Handle,
@@ -58,6 +82,7 @@ pub struct Writer {
     works: Vec<Project>,
     opened: Option<Project>,
     document: Option<Document>,
+    proposals: Vec<Proposal>,
     busy: bool,
     error: Option<String>,
 }
@@ -74,6 +99,7 @@ impl Writer {
             works: Vec::new(),
             opened: None,
             document: None,
+            proposals: Vec::new(),
             busy: false,
             error: None,
         };
@@ -165,8 +191,205 @@ impl Writer {
             cx.notify();
             return;
         }
+        let project_id = project.id.clone();
         self.document = None;
+        self.proposals.clear();
         self.opened = Some(project);
+        self.refresh_proposals(project_id, cx);
+        cx.notify();
+    }
+
+    fn refresh_proposals(&mut self, project_id: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let request = self
+            .background
+            .spawn(async move { load_pending_proposals(&host, &project_id).await });
+        cx.spawn(async move |entity, cx| {
+            let result = request
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            let _ = entity.update(cx, |view, cx| {
+                if let Ok(proposals) = result {
+                    view.proposals = proposals;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_ai_proposal(
+        &mut self,
+        action: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        if self.has_unsaved_changes(cx) {
+            self.error = Some("请先保存当前章节修改，再生成 AI 建议。".into());
+            cx.notify();
+            return;
+        }
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        let project_id = document.project.clone();
+        let chapter_id = document.chapter.id.clone();
+        let host = self.host.clone();
+        self.busy = true;
+        self.error = None;
+        let request = self.background.spawn(async move {
+            host.run_task(
+                "writer.assistant",
+                label,
+                &project_id,
+                Some(&format!("writer:{project_id}")),
+                json!({
+                    "projectId": project_id,
+                    "chapterId": chapter_id,
+                    "action": action,
+                }),
+            )
+            .await?;
+            load_pending_proposals(&host, &project_id).await
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = request
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                match result {
+                    Ok(proposals) => view.proposals = proposals,
+                    Err(error) => view.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn decide_proposal(&mut self, proposal_id: String, apply: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(project) = self.opened.clone() else {
+            return;
+        };
+        let project_id = project.id.clone();
+        let current_chapter = self.document.as_ref().map(|d| d.chapter.id.clone());
+        let host = self.host.clone();
+        self.busy = true;
+        self.error = None;
+        let request = self.background.spawn(async move {
+            host.with_lease(LEASE, 120_000, BUSY, async || {
+                let path = format!("projects/{project_id}/proposals.json");
+                let mut raw: Value = match host.read_optional_text(&path).await? {
+                    Some(text) => serde_json::from_str(&text).map_err(|e| e.to_string())?,
+                    None => json!({ "proposals": [] }),
+                };
+                let target = raw["proposals"]
+                    .as_array_mut()
+                    .and_then(|list| list.iter_mut().find(|item| item["id"] == proposal_id))
+                    .ok_or("未找到此提案。")?;
+                if apply {
+                    let changes = target["changes"].as_array().cloned().unwrap_or_default();
+                    let mut metadata = load_project(&host, &project_id).await?;
+                    let now = chrono::Utc::now();
+                    for change in &changes {
+                        if change["kind"] != "text" {
+                            continue;
+                        }
+                        if change["doc"]["kind"] != "chapter" {
+                            continue;
+                        }
+                        let Some(ch_id) = change["doc"]["id"].as_str() else {
+                            continue;
+                        };
+                        if !valid_component(ch_id) {
+                            continue;
+                        }
+                        let after = change["after"].as_str().unwrap_or("");
+                        if let Some(new_chapter) = change
+                            .get("createChapter")
+                            .filter(|v| v.is_object())
+                            .cloned()
+                        {
+                            if let Some(chapters) = metadata["chapters"].as_array_mut() {
+                                if !chapters.iter().any(|ch| ch["id"] == ch_id) {
+                                    chapters.push(new_chapter);
+                                }
+                            }
+                        }
+                        host.write_text(
+                            &format!("projects/{project_id}/chapters/{ch_id}.md"),
+                            after,
+                        )
+                        .await?;
+                        if let Some(chapter) = metadata["chapters"]
+                            .as_array_mut()
+                            .and_then(|list| list.iter_mut().find(|ch| ch["id"] == ch_id))
+                        {
+                            let (word_count, hash) = derived(after);
+                            chapter["wordCount"] = json!(word_count);
+                            chapter["contentHash"] = json!(hash);
+                            chapter["updatedAt"] = json!(now.timestamp());
+                        }
+                    }
+                    touch_project(&mut metadata, now.timestamp_millis());
+                    let updated_project = write_project(&host, &project_id, metadata).await?;
+                    target["status"] = json!("applied");
+                    target["appliedAt"] = json!(now.timestamp());
+                    host.write_text(&path, &raw.to_string()).await?;
+                    let reloaded_body = match &current_chapter {
+                        Some(ch_id) => chapter_text(&host, &project_id, ch_id).await?,
+                        None => None,
+                    };
+                    let pending = decode_pending_proposals(&raw);
+                    Ok::<_, String>((Some(updated_project), reloaded_body, pending))
+                } else {
+                    target["status"] = json!("rejected");
+                    host.write_text(&path, &raw.to_string()).await?;
+                    let pending = decode_pending_proposals(&raw);
+                    Ok((None, None, pending))
+                }
+            })
+            .await
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = request
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                match result {
+                    Ok((updated_project, reloaded_body, pending)) => {
+                        view.proposals = pending;
+                        if let Some(project) = updated_project {
+                            view.works.retain(|item| item.id != project.id);
+                            view.works.insert(0, project.clone());
+                            view.opened = Some(project);
+                        }
+                        if let Some(body) = reloaded_body {
+                            if let Some(document) = &mut view.document {
+                                document.base = Some(body.clone());
+                                view.editor
+                                    .update(cx, |editor, cx| editor.set_text(body, cx));
+                            }
+                        }
+                    }
+                    Err(error) => view.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -359,6 +582,30 @@ async fn chapter_text(
 ) -> Result<Option<String>, String> {
     host.read_optional_text(&format!("projects/{project}/chapters/{chapter}.md"))
         .await
+}
+
+fn decode_pending_proposals(raw: &Value) -> Vec<Proposal> {
+    raw["proposals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| serde_json::from_value::<Proposal>(item.clone()).ok())
+        .filter(|proposal| proposal.status == "pending")
+        .collect()
+}
+
+async fn load_pending_proposals(
+    host: &PluginHost,
+    project_id: &str,
+) -> Result<Vec<Proposal>, String> {
+    let Some(raw) = host
+        .read_optional_text(&format!("projects/{project_id}/proposals.json"))
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let parsed: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+    Ok(decode_pending_proposals(&parsed))
 }
 
 async fn load_project(host: &PluginHost, id: &str) -> Result<Value, String> {
@@ -640,6 +887,7 @@ impl Render for Writer {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(px(8.))
                         .child(
                             ui::dyed("writer-save", "保存正文")
@@ -658,10 +906,99 @@ impl Render for Writer {
                                     cx.notify();
                                 }
                             },
-                        ))),
+                        )))
+                        .child(if self.busy {
+                            ui::key_off("writer-ai-polish", "AI 润色提案")
+                        } else {
+                            ui::key("writer-ai-polish", "AI 润色提案").on_click(cx.listener(
+                                |this, _, _, cx| this.run_ai_proposal("polish", "AI 润色章节", cx),
+                            ))
+                        })
+                        .child(if self.busy {
+                            ui::key_off("writer-ai-continue", "AI 续写提案")
+                        } else {
+                            ui::key("writer-ai-continue", "AI 续写提案").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.run_ai_proposal("continue", "AI 续写章节", cx)
+                                },
+                            ))
+                        }),
                 );
         } else if !self.busy {
             content = content.child(ui::empty("选择或新建一个章节"));
+        }
+        if !self.proposals.is_empty() {
+            content = content
+                .child(ui::label(format!(
+                    "待审阅提案 PROPOSALS · {}",
+                    self.proposals.len()
+                )))
+                .children(self.proposals.iter().map(|proposal| {
+                    let apply_id = proposal.id.clone();
+                    let reject_id = proposal.id.clone();
+                    let preview: String = proposal
+                        .changes
+                        .first()
+                        .map(|change| {
+                            let label = if change.title.is_empty() {
+                                if change.create_chapter.is_some() {
+                                    "新章节"
+                                } else {
+                                    "章节修订"
+                                }
+                            } else {
+                                change.title.as_str()
+                            };
+                            let snippet: String = change.after.chars().take(240).collect();
+                            format!("{label}：{snippet}")
+                        })
+                        .unwrap_or_default();
+                    ui::paper()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .px(px(20.))
+                        .py(px(16.))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(proposal.title.clone()),
+                        )
+                        .when(!proposal.summary.is_empty(), |card| {
+                            card.child(ui::muted(proposal.summary.clone()))
+                        })
+                        .when(!preview.is_empty(), |card| {
+                            card.child(div().text_size(px(13.)).line_height(px(20.)).child(preview))
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    ui::dyed(
+                                        SharedString::from(format!("apply-prop-{apply_id}")),
+                                        "采用提案",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.decide_proposal(apply_id.clone(), true, cx)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::key(
+                                        SharedString::from(format!("reject-prop-{reject_id}")),
+                                        "忽略",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.decide_proposal(reject_id.clone(), false, cx)
+                                        },
+                                    )),
+                                ),
+                        )
+                }));
         }
         div()
             .flex_1()

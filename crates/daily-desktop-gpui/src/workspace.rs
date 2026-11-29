@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -463,6 +464,12 @@ pub struct Plugin {
 pub struct PluginContributions {
     #[serde(default)]
     pub views: Vec<PluginView>,
+    #[serde(default)]
+    pub tools: Vec<Value>,
+    #[serde(default)]
+    pub skills: Vec<Value>,
+    #[serde(default)]
+    pub prompts: Vec<Value>,
 }
 
 #[derive(Deserialize)]

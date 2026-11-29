@@ -113,6 +113,15 @@ pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
         .iter()
         .find(|workbench| workbench.id == plugin_id)
     {
+        let contributes = crate::plugins::workbenches::manifest_contributions(workbench.id)
+            .unwrap_or_else(|| PluginContributions {
+                views: vec![super::PluginViewContribution {
+                    id: workbench.view.into(),
+                    title: workbench.name.into(),
+                    icon: Some(workbench.icon.into()),
+                }],
+                ..PluginContributions::default()
+            });
         return PluginManifestView {
             identifier: workbench.id.into(),
             name: workbench.name.into(),
@@ -122,18 +131,11 @@ pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
             author: "Daily Labs".into(),
             source: PluginSourceKind::BuiltIn,
             entry: None,
-            activation: PluginActivation::OnView,
+            activation: PluginActivation::Startup,
             installed: true,
             enabled: true,
             built_in: true,
-            contributes: PluginContributions {
-                views: vec![super::PluginViewContribution {
-                    id: workbench.view.into(),
-                    title: workbench.name.into(),
-                    icon: Some(workbench.icon.into()),
-                }],
-                ..PluginContributions::default()
-            },
+            contributes,
             settings_schema: json!({}),
             settings: json!({}),
             runtime_errors: Vec::new(),

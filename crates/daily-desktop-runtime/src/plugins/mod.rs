@@ -7,9 +7,23 @@ pub(crate) mod native;
 pub(crate) mod rpc;
 mod state;
 mod types;
+#[cfg(feature = "native-plugins")]
+pub(crate) mod workbenches;
 
 pub(crate) use state::*;
 pub use types::*;
+
+pub(crate) fn builtin_skill_markdown(plugin_id: &str, skill_id: &str) -> Option<&'static str> {
+    #[cfg(feature = "native-plugins")]
+    {
+        workbenches::skill_markdown(plugin_id, skill_id)
+    }
+    #[cfg(not(feature = "native-plugins"))]
+    {
+        let _ = (plugin_id, skill_id);
+        None
+    }
+}
 
 pub(crate) use crate::limits::APP_PRIVATE_DIR_NAME as APP_DIR_NAME;
 pub(crate) const PLUGINS_FILE_NAME: &str = "plugins.json";

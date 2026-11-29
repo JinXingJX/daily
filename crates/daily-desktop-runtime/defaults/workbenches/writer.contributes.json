@@ -1,0 +1,476 @@
+{
+  "views": [
+    {
+      "id": "writer.workbench",
+      "title": "Writer",
+      "icon": "notebook-pen"
+    }
+  ],
+  "tools": [
+    {
+      "id": "search_projects",
+      "title": "查找书稿",
+      "description": "Find Writer books or projects by title.",
+      "effect": "read",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list_chapters",
+      "title": "列出章节",
+      "description": "List chapters, direct chapter IDs and revisions for one project.",
+      "effect": "read",
+      "targetKind": "project",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact project reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "cursor": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "read_chapter",
+      "title": "读取章节",
+      "description": "Read text and content revision of one exact chapter. Iterate nextOffset for long chapters.",
+      "effect": "read",
+      "targetKind": "chapter",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact chapter reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "offset": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "search_book",
+      "title": "检索原文",
+      "description": "Find a literal term and excerpts across a Writer project.",
+      "effect": "read",
+      "targetKind": "project",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact project reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "query": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target",
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "create_proposal",
+      "title": "保存修订提案",
+      "description": "Create a reviewable chapter revision based on its current content hash. Supply the entire replacement text.",
+      "effect": "proposal",
+      "targetKind": "chapter",
+      "delegatable": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact chapter reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "title": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "title",
+          "summary",
+          "revision",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "create_chapter_proposal",
+      "title": "保存新章节提案",
+      "description": "Save a draft as a reviewable new chapter proposal after the user approves the chapter direction.",
+      "effect": "proposal",
+      "targetKind": "project",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact project reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "afterChapterId": {
+            "type": "string",
+            "description": "Exact project/chapter reference from list_chapters. Omit to append."
+          },
+          "title": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "title",
+          "summary",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "read_project_chapter",
+      "title": "读取作品内章节",
+      "description": "Read a chapter from this exact project using its project/chapter reference.",
+      "effect": "read",
+      "targetKind": "project",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact project reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "chapter": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target",
+          "chapter"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "batch_rewrite",
+      "title": "批量修改章节",
+      "description": "Prepare a single reviewable revision proposal for the exact chapters supplied by the writer.",
+      "effect": "workflow",
+      "targetKind": "project",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact project reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "chapterIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "instruction": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "chapterIds",
+          "instruction"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "generate_atlas_draft",
+      "title": "生成世界地图草稿",
+      "description": "Generate a reviewable world map draft from manuscript evidence and the exact references supplied by the author.",
+      "effect": "workflow",
+      "targetKind": "project",
+      "delegatable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "An exact project reference returned by a search or selected by the user.",
+            "properties": {
+              "pluginId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "layout",
+              "full",
+              "sync",
+              "redraw",
+              "detail",
+              "revise",
+              "interior"
+            ]
+          },
+          "mapId": {
+            "type": "string"
+          },
+          "regionId": {
+            "type": "string"
+          },
+          "placeId": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "referenceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "useReferenceAsBase": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "target",
+          "mode"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "review",
+      "title": "全书审稿",
+      "summary": "检查角色、时间线、伏笔和因果，并引用章节证据",
+      "tags": [
+        "Writer",
+        "审稿",
+        "伏笔",
+        "review"
+      ],
+      "body": "先列章节，按需要把明确章节 ID 分给子 Agent。逐条给出章节、原文依据、影响和建议。区分已确认的矛盾、可能遗漏和还需取证的问题。修改文稿先生成可审阅提案。"
+    },
+    {
+      "id": "outline",
+      "title": "写作规划",
+      "summary": "把已有大纲拆成可执行章节计划",
+      "tags": [
+        "Writer",
+        "规划",
+        "outline"
+      ],
+      "body": "读取书稿大纲及相关章节。注明已确定的情节和待决定事项。每章写明视角、目标、阻力、转折及前后衔接。"
+    },
+    {
+      "id": "draft",
+      "title": "书稿写作",
+      "summary": "沿用设定和叙述视角起草章节修订",
+      "tags": [
+        "Writer",
+        "写作",
+        "draft"
+      ],
+      "body": "核对叙述视角、人物行动和已有措辞。依据当前章节修订版本创建待审阅提案。"
+    }
+  ],
+  "skills": [
+    {
+      "id": "manuscript-workflow",
+      "name": "Manuscript workflow",
+      "description": "Discuss, plan, draft and revise long-form fiction with the author.",
+      "path": "skills/manuscript-workflow/SKILL.md"
+    }
+  ]
+}
