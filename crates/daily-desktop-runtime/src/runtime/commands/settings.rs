@@ -35,14 +35,6 @@ pub(crate) fn apply_loaded_settings(
     })
 }
 
-pub(crate) fn get_app_snapshot(state: &AgentStore) -> Result<AppSnapshot, String> {
-    state
-        .state
-        .lock()
-        .map(|state| state.snapshot())
-        .map_err(|_| "Application state is unavailable.".to_string())
-}
-
 pub(crate) fn reload_settings(
     app: RuntimeContext,
     state: &AgentStore,

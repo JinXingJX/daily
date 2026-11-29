@@ -6,13 +6,11 @@ mod runner;
 mod tests;
 mod threads;
 
-pub(crate) use catalog::{directory, get_runtime, register, set_runtime};
+pub(crate) use catalog::{directory, get_runtime, set_runtime};
 pub(crate) use runner::{
     ask_user, enqueue_message, question_schema, start_dispatcher, workspace_task,
 };
-pub(crate) use threads::{
-    open_view_thread, plugin_send, plugin_thread, send, session, submit_plugin_task, threads,
-};
+pub(crate) use threads::{open_view_thread, send, session, threads};
 
 use self::threads::{find_workers, runs};
 use crate::agent::{AgentStore, RunSessionTurnInput};
@@ -27,21 +25,14 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 
 pub(crate) const CUSTOM: &str = "daily.configured";
-const KIND: &str = "daily.worker.message";
 pub(crate) const AGENT_KIND: &str = "daily.agent.worker";
 const PLUGIN_AGENT_ROLE: &str = "agent";
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Target {
-    id: String,
-    title: String,
-}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct WorkerRole {
     id: String,
     name: String,
     description: String,
-    targets: Vec<Target>,
 }
 
 fn optional_text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -57,10 +48,10 @@ fn err(e: impl ToString) -> String {
 pub(crate) fn tool_definitions() -> Vec<(&'static str, &'static str, Value)> {
     let string = || json!({"type":"string"});
     [
-        ("find_workers","Find available workers by capability or plugin. Use objectQuery for legacy workers with named targets.",json!({"query":string(),"objectQuery":string(),"owner":string(),"sessionId":string()}),vec![]),
+        ("find_workers","Find available workers by capability or plugin.",json!({"query":string(),"owner":string(),"sessionId":string()}),vec![]),
         ("invoke_worker","Start a background worker. Use exact owner and role IDs returned by find_workers. Include the exact object reference when provided.",json!({"owner":string(),"role":string(),"scope":string(),"object":{"type":"object","properties":{"pluginId":string(),"kind":string(),"id":string()},"required":["pluginId","kind","id"]},"message":string()}),vec!["owner","role","message"]),
         ("list_worker_runs","Inspect the workers delegated by this conversation",json!({}),vec![]),
-        ("send_worker_message","Continue an existing delegated conversation",json!({"owner":string(),"sessionId":string(),"delegateId":string(),"message":string()}),vec!["owner","sessionId","message"]),
+        ("send_worker_message","Continue an existing delegated conversation",json!({"owner":string(),"sessionId":string(),"message":string()}),vec!["owner","sessionId","message"]),
         ("cancel_worker","Cancel a worker task linked to this conversation.",json!({"taskId":string()}),vec!["taskId"]),
     ].into_iter().map(|(id, description, properties, required)| {
         (id, description, json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}))

@@ -1,4 +1,3 @@
-use crate::plugins::manifest::matches_support_filter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,11 +11,8 @@ pub struct PluginManifestView {
     pub version: String,
     pub author: String,
     pub source: PluginSourceKind,
-    /// ES module the host imports, relative to the manifest directory.
+    /// Plugin entrypoint relative to the manifest directory (e.g. `.wasm` or module path).
     pub entry: Option<String>,
-    /// Module path on the development server, used when `dev_url` is set.
-    pub dev_entry: Option<String>,
-    pub dev_url: Option<String>,
     pub activation: PluginActivation,
     pub installed: bool,
     pub enabled: bool,
@@ -52,7 +48,6 @@ pub struct PluginContributions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_kinds: Option<Vec<String>>,
     pub renderers: Vec<PluginRendererContribution>,
-    pub agent_tools: Vec<PluginAgentToolContribution>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<PluginToolContribution>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,9 +55,6 @@ pub struct PluginContributions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<PluginSkillContribution>>,
     pub views: Vec<PluginViewContribution>,
-    pub themes: Vec<PluginThemeContribution>,
-    pub hooks: Vec<PluginHookContribution>,
-    pub event_view_parsers: Vec<PluginEventViewParserContribution>,
 }
 
 impl PluginContributions {
@@ -130,15 +122,6 @@ pub struct PluginRendererContribution {
     pub legacy_identifier: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginAgentToolContribution {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub input_hint: String,
-}
-
 /// A page the plugin adds to the app rail; the plugin module mounts it by id.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -149,52 +132,6 @@ pub struct PluginViewContribution {
     pub icon: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginThemeContribution {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHookContribution {
-    pub id: String,
-    pub phase: String,
-    pub description: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginEventViewParserContribution {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    #[serde(default)]
-    pub renderer: Option<String>,
-    #[serde(default)]
-    pub support: PluginEventViewParserSupport,
-}
-
-#[derive(Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct PluginEventViewParserSupport {
-    pub event_kinds: Vec<String>,
-    pub tool_ids: Vec<String>,
-    pub statuses: Vec<String>,
-}
-
-#[allow(dead_code)]
-impl PluginEventViewParserSupport {
-    pub fn supports(&self, event_kind: &str, tool_id: Option<&str>, status: &str) -> bool {
-        matches_support_filter(&self.event_kinds, event_kind)
-            && tool_id
-                .map(|id| matches_support_filter(&self.tool_ids, id))
-                .unwrap_or_else(|| self.tool_ids.is_empty())
-            && matches_support_filter(&self.statuses, status)
-    }
-}
-
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginSnapshot {
@@ -202,14 +139,6 @@ pub struct PluginSnapshot {
     pub enabled: Vec<String>,
     pub marketplace: Vec<PluginMarketplaceEntry>,
     pub runtime_errors: Vec<PluginRuntimeError>,
-    pub event_view_parsers: Vec<PluginEventViewParserRegistration>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginEventViewParserRegistration {
-    pub plugin_id: String,
-    pub parser: PluginEventViewParserContribution,
 }
 
 #[derive(Clone, Serialize)]
@@ -237,7 +166,6 @@ pub struct PluginRuntimeError {
 pub struct LocalDevPluginRef {
     pub plugin_id: String,
     pub manifest_path: String,
-    pub dev_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -264,5 +192,4 @@ pub struct SavePluginSettingsInput {
 #[serde(rename_all = "camelCase")]
 pub struct InstallLocalDevPluginInput {
     pub manifest_path: String,
-    pub dev_url: Option<String>,
 }

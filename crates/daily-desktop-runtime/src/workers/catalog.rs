@@ -2,41 +2,9 @@
 
 use super::*;
 
-pub(crate) fn register(store: &AgentStore, owner: &str, payload: Value) -> Result<Value, String> {
-    if owner == CUSTOM {
-        return Err("Reserved worker identity.".into());
-    }
-    let roles: Vec<WorkerRole> = serde_json::from_value(payload).map_err(err)?;
-    if roles.len() > 64
-        || roles.iter().any(|r| {
-            r.id.is_empty()
-                || r.id.len() > 80
-                || !r.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                || r.name.is_empty()
-                || r.targets.len() > 2000
-                || r.targets
-                    .iter()
-                    .any(|t| t.id.is_empty() || t.id.len() > 256)
-        })
-    {
-        return Err("Invalid worker catalog.".into());
-    }
-    store
-        .worker_catalog
-        .lock()
-        .map_err(err)?
-        .insert(owner.into(), roles);
-    Ok(Value::Null)
-}
 pub(super) fn catalog(store: &AgentStore) -> Result<BTreeMap<String, Vec<WorkerRole>>, String> {
     let state = store.state.lock().map_err(err)?;
-    let mut roles = store.worker_catalog.lock().map_err(err)?.clone();
-    roles.retain(|owner, _| {
-        state
-            .plugins
-            .manifest_for(owner)
-            .is_ok_and(|p| p.enabled && !has_managed_worker(&p))
-    });
+    let mut roles = BTreeMap::new();
     for plugin in state
         .plugins
         .installed_manifests()
@@ -64,7 +32,6 @@ pub(super) fn catalog(store: &AgentStore) -> Result<BTreeMap<String, Vec<WorkerR
                 id: PLUGIN_AGENT_ROLE.into(),
                 name: plugin.name,
                 description: format!("{} Capabilities: {details}", plugin.description),
-                targets: Vec::new(),
             }],
         );
     }
@@ -78,7 +45,6 @@ pub(super) fn catalog(store: &AgentStore) -> Result<BTreeMap<String, Vec<WorkerR
                 id: a.id.to_string(),
                 name: a.name.clone(),
                 description: a.system_prompt.chars().take(400).collect(),
-                targets: vec![],
             })
             .collect(),
     );

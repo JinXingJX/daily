@@ -33,8 +33,6 @@ pub use types::{
 pub struct AgentStore {
     pub(crate) capability_handlers:
         Mutex<std::collections::BTreeMap<String, (String, Vec<String>)>>,
-    pub(crate) worker_catalog:
-        Mutex<std::collections::BTreeMap<String, Vec<crate::workers::WorkerRole>>>,
     pub(crate) worker_dispatcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     #[cfg(feature = "native-plugins")]
     pub(crate) native_plugin_runner: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -42,7 +40,6 @@ pub struct AgentStore {
     pub(crate) worktree_operations: std::sync::Arc<Mutex<()>>,
     pub(crate) agent_checkpoints: std::sync::Arc<crate::agent_checkpoints::SqliteCheckpointStore>,
     pub(crate) tasks: crate::tasks::TaskStore,
-    pub(crate) terminals: crate::terminal::TerminalManager,
     pub(crate) mcp: crate::mcp::McpServer,
     pub(crate) harnesses: crate::harness::HarnessManager,
     pub state: Mutex<AppState>,

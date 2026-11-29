@@ -1,5 +1,4 @@
-use crate::agent::AgentStore;
-use crate::runtime::context::{EventCallback, RuntimeContext};
+use crate::runtime::context::EventCallback;
 use crate::state::validate_name;
 use crate::terminal_sessions::{self, SavedTerminal};
 use crate::util::unix_timestamp;
@@ -178,32 +177,6 @@ impl TerminalManager {
         let mut items = sessions.values().collect::<Vec<_>>();
         items.sort_by_key(|handle| handle.order);
         Ok(items.into_iter().map(|handle| handle.view()).collect())
-    }
-
-    pub fn create(
-        &self,
-        app: RuntimeContext,
-        store: &AgentStore,
-        input: CreateTerminalInput,
-    ) -> Result<TerminalSessionView, String> {
-        self.create_for_workspace(
-            &store.project_root,
-            |id| {
-                store
-                    .state
-                    .lock()
-                    .map_err(|_| "Projects are unavailable.")?
-                    .projects
-                    .iter()
-                    .find(|project| project.id == id)
-                    .map(|project| project.path.clone())
-                    .ok_or_else(|| {
-                        "Select a registered project before starting an agent terminal.".into()
-                    })
-            },
-            app.emit_event,
-            input,
-        )
     }
 
     pub(crate) fn create_for_workspace(
@@ -501,10 +474,6 @@ impl TerminalManager {
         })
     }
 
-    pub fn close(&self, app: &RuntimeContext, input: TerminalIdInput) -> Result<Value, String> {
-        self.close_with(&*app.emit_event, input)
-    }
-
     pub(crate) fn close_with(
         &self,
         emit: &EventCallback,
@@ -618,26 +587,24 @@ fn default_shell() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::DailyRuntime;
     use std::time::Duration;
 
     #[test]
     fn terminal_pty_spawn_write_resize_history_and_close() {
-        let runtime = DailyRuntime::test_runtime();
+        let manager = TerminalManager::default();
         let temp_dir = std::env::temp_dir().join(format!(
             "daily-terminal-test-{}",
             crate::util::unique_stamp()
         ));
         std::fs::create_dir_all(&temp_dir).unwrap();
         let canonical_dir = temp_dir.canonicalize().unwrap();
+        let emit: Arc<EventCallback> = Arc::new(|_, _| Ok(()));
 
-        let created = runtime
-            .handle
-            .store
-            .terminals
-            .create(
-                runtime.handle.clone(),
-                &runtime.handle.store,
+        let created = manager
+            .create_for_workspace(
+                &canonical_dir,
+                |_| Err("unexpected project lookup".into()),
+                emit.clone(),
                 CreateTerminalInput {
                     cwd: Some(temp_dir.display().to_string()),
                     title: Some("Test Shell".into()),
@@ -655,25 +622,19 @@ mod tests {
         assert_eq!(created.rows, 24);
         assert_eq!(created.status, TerminalStatus::Running);
 
-        runtime
-            .handle
-            .store
-            .terminals
+        manager
             .resize(TerminalResizeInput {
                 id: created.id.clone(),
                 cols: 120,
                 rows: 40,
             })
             .expect("resize should succeed");
-        let listed = runtime.handle.store.terminals.list().unwrap();
+        let listed = manager.list().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].cols, 120);
         assert_eq!(listed[0].rows, 40);
 
-        runtime
-            .handle
-            .store
-            .terminals
+        manager
             .write(TerminalWriteInput {
                 id: created.id.clone(),
                 data: "echo daily-pty-ok\n".into(),
@@ -682,10 +643,7 @@ mod tests {
 
         let mut output = String::new();
         for _ in 0..40 {
-            let history = runtime
-                .handle
-                .store
-                .terminals
+            let history = manager
                 .history(TerminalIdInput {
                     id: created.id.clone(),
                 })
@@ -702,20 +660,16 @@ mod tests {
             "expected PTY output to contain marker, got: {output:?}"
         );
 
-        runtime
-            .handle
-            .store
-            .terminals
-            .close(
-                &runtime.handle,
+        manager
+            .close_with(
+                &*emit,
                 TerminalIdInput {
                     id: created.id.clone(),
                 },
             )
             .expect("close should succeed");
-        assert!(runtime.handle.store.terminals.list().unwrap().is_empty());
+        assert!(manager.list().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(temp_dir);
-        let _ = std::fs::remove_dir_all(runtime.project_root());
     }
 }

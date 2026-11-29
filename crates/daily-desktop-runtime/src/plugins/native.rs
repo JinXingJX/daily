@@ -3,7 +3,7 @@
 
 use crate::agent::AgentStore;
 use crate::fs_utils::sandbox::resolve_sandboxed_path;
-use crate::plugins::{InstallLocalDevPluginInput, PluginIdInput};
+use crate::plugins::InstallLocalDevPluginInput;
 use crate::runtime::commands::plugins::{self, plugin_host_rpc, PluginHostRpcInput};
 use crate::runtime::context::RuntimeContext;
 use serde_json::Value;
@@ -307,9 +307,6 @@ async fn compile(path: PathBuf) -> Result<Component, String> {
 }
 
 pub(crate) async fn validate_install(input: &InstallLocalDevPluginInput) -> Result<(), String> {
-    if input.dev_url.is_some() {
-        return Err("Native plugins are installed from a local package folder.".into());
-    }
     let manifest = Path::new(&input.manifest_path);
     if !manifest.is_absolute()
         || manifest.file_name().and_then(|name| name.to_str()) != Some("plugin.json")
@@ -317,7 +314,7 @@ pub(crate) async fn validate_install(input: &InstallLocalDevPluginInput) -> Resu
         return Err("Select the native plugin's plugin.json file.".into());
     }
     let manifest = manifest.canonicalize().map_err(|error| error.to_string())?;
-    let spec = crate::plugins::manifest::read_dev_manifest(&manifest, None)?;
+    let spec = crate::plugins::manifest::read_dev_manifest(&manifest)?;
     if spec.contributes.task_kinds.as_ref().is_some_and(|kinds| {
         kinds.len() > 16
             || kinds.iter().any(|kind| {
@@ -359,20 +356,15 @@ pub(crate) async fn dispatch(
     event: Value,
     state: &AgentStore,
 ) -> Result<Value, String> {
-    let source = plugins::plugin_module(
-        PluginIdInput {
-            plugin_id: plugin_id.clone(),
-        },
-        state,
-    )?;
-    if !source.entry.ends_with(".wasm") {
+    let (root, entry) = plugins::resolve_plugin_entry(&plugin_id, state)?;
+    if !entry.ends_with(".wasm") {
         return Err("This plugin needs a native Wasm component.".into());
     }
     let event = serde_json::to_string(&event).map_err(|error| error.to_string())?;
     if event.len() > MAX_JSON_BYTES {
         return Err("Native plugin event is too large.".into());
     }
-    let path = resolve_sandboxed_path(Path::new(&source.root), &source.entry)?;
+    let path = resolve_sandboxed_path(&root, &entry)?;
     let _permit = CAPACITY
         .acquire()
         .await

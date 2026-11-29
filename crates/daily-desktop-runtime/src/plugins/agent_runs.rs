@@ -1,7 +1,6 @@
-//! Durable storage for plugin agent runs paused on an async tool.
+//! Durable storage for plugin agent task runs paused on an async tool.
 //!
-//! `agent.run` and `agent.task.*` persist different run payloads but share the
-//! same bounded, atomic, per-run JSON file layout under `.daily/`.
+//! `agent.task.*` persists bounded, atomic, per-run JSON files under `.daily/`.
 
 use crate::fs_utils::sandbox::sanitize_plugin_file_name;
 use crate::fs_utils::{atomic_write, read_limited_utf8};
@@ -16,12 +15,6 @@ pub(crate) struct PendingRunStore {
     dir_name: &'static str,
     label: &'static str,
 }
-
-/// Runs started with `agent.run`.
-pub(crate) const AGENT_RUNS: PendingRunStore = PendingRunStore {
-    dir_name: "plugin-agent-runs",
-    label: "plugin agent run",
-};
 
 /// Runs started with `agent.task.start`.
 pub(crate) const AGENT_TASK_RUNS: PendingRunStore = PendingRunStore {
@@ -105,22 +98,23 @@ impl PendingRunStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{AGENT_RUNS, AGENT_TASK_RUNS};
+    use super::AGENT_TASK_RUNS;
     use crate::util::unique_stamp;
     use serde_json::{json, Value};
 
     #[test]
-    fn stores_keep_separate_directories_and_round_trip() {
+    fn task_run_store_persists_loads_and_removes() {
         let root = std::env::temp_dir().join(format!("daily-pending-runs-{}", unique_stamp()));
         let run = json!({ "runId": "run-1", "createdAt": 1 });
 
-        AGENT_RUNS.persist(&root, "run-1", &run).unwrap();
-        assert!(root.join(".daily/plugin-agent-runs/run-1.json").exists());
-        assert!(AGENT_TASK_RUNS.load::<Value>(&root, "run-1").is_err());
-        assert_eq!(AGENT_RUNS.load::<Value>(&root, "run-1").unwrap(), run);
+        AGENT_TASK_RUNS.persist(&root, "run-1", &run).unwrap();
+        assert!(root
+            .join(".daily/plugin-agent-task-runs/run-1.json")
+            .exists());
+        assert_eq!(AGENT_TASK_RUNS.load::<Value>(&root, "run-1").unwrap(), run);
 
-        AGENT_RUNS.remove(&root, "run-1").unwrap();
-        assert!(AGENT_RUNS.load::<Value>(&root, "run-1").is_err());
+        AGENT_TASK_RUNS.remove(&root, "run-1").unwrap();
+        assert!(AGENT_TASK_RUNS.load::<Value>(&root, "run-1").is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 }

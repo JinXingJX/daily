@@ -1,4 +1,4 @@
-//! Background worker dispatcher, managed/configured runners, Q&A delivery, and router inbox.
+//! Background worker dispatcher, managed runner, Q&A delivery, and router inbox.
 
 use super::*;
 
@@ -28,14 +28,6 @@ pub(crate) fn start_dispatcher(app: &RuntimeContext) {
             {
                 if !claim.is_null() {
                     tokio::spawn(managed_worker(ctx.clone(), claim));
-                }
-            }
-            if let Ok(claim) = store
-                .tasks
-                .rpc(CUSTOM, "tasks.claim", json!({"kinds":[KIND]}))
-            {
-                if !claim.is_null() {
-                    tokio::spawn(configured_worker(ctx.clone(), claim));
                 }
             }
             if let Err(e) = deliver(&ctx) {
@@ -401,90 +393,6 @@ fn resume_workers(store: &AgentStore) -> Result<(), String> {
         }
         Ok(())
     })
-}
-async fn configured_worker(app: RuntimeContext, claim: Value) {
-    let store = &app.store;
-    let input = &claim["input"];
-    let task_id = claim["task"]["id"].as_str().unwrap_or_default();
-    let auth = json!({"taskId":task_id,"leaseToken":claim["leaseToken"]});
-    let run = async {
-        let worker = input["role"].as_str().and_then(|id| id.parse::<u64>().ok());
-        let profile = store
-            .state
-            .lock()
-            .map_err(err)?
-            .agent_apps
-            .iter()
-            .find(|agent| Some(agent.id) == worker)
-            .cloned()
-            .ok_or("Worker no longer exists.")?;
-        let session_id = text(input, "sessionId")?;
-        let prior = agent::with_sessions(store, CUSTOM, |sessions, _| {
-            let session = sessions.load(session_id)?;
-            let entry = session
-                .entries
-                .windows(2)
-                .find(|pair| pair[0].meta["taskId"] == task_id);
-            Ok(entry.and_then(|pair| {
-                pair[1]
-                    .run
-                    .as_ref()
-                    .map(|run| (run.status, run.run_id.clone(), pair[1].content.clone()))
-            }))
-        })?;
-        let progress = || {
-            Some(agent::PluginProgressSink::new(
-                app.emit_event.clone(),
-                CUSTOM,
-                task_id,
-            ))
-        };
-        if let Some((status, run_id, reply)) = prior {
-            use crate::plugins::agent_sessions::SessionRunStatus;
-            if status == SessionRunStatus::Completed {
-                return Ok(json!({"text":reply}));
-            }
-            if let Some(run_id) = run_id {
-                return agent::plugin_agent_task_retry(
-                    store,
-                    CUSTOM,
-                    json!({"runId":run_id}),
-                    progress(),
-                )
-                .await;
-            }
-            return Err("This operation was interrupted before its result was recorded.".into());
-        }
-        agent::plugin_agent_task_start(store,CUSTOM,json!({
-            "agentAppId":profile.id,"systemPrompt":profile.system_prompt,"userPrompt":input["message"],
-            "sessionId":session_id,"temperature":profile.temperature,"messageMeta":{"taskId":task_id},
-        }),progress()).await
-    };
-    tokio::pin!(run);
-    let result = loop {
-        tokio::select! {
-            result=&mut run=>break result,
-            _=tokio::time::sleep(Duration::from_secs(4))=>match store.tasks.rpc(CUSTOM,"tasks.heartbeat",auth.clone()){
-                Ok(task) if task["status"]=="running"=>(),
-                Ok(task) if task["status"]=="cancelling"=>{
-                    let _ = agent_session::plugin_agent_session_stop(store,CUSTOM,json!({"sessionId":input["sessionId"]}));
-                }
-                _=>break Err("Worker stopped.".into())
-            }
-        }
-    };
-    let mut finish = auth;
-    match result {
-        Ok(v) => {
-            finish["status"] = json!("completed");
-            finish["result"] = v["text"].clone();
-        }
-        Err(e) => {
-            finish["status"] = json!("failed");
-            finish["error"] = json!(e);
-        }
-    }
-    let _ = store.tasks.rpc(CUSTOM, "tasks.finish", finish);
 }
 pub(crate) fn enqueue_message(
     app: &RuntimeContext,

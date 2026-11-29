@@ -1,6 +1,5 @@
 use crate::agent::{AgentStore, AppSnapshot};
 use crate::error::{CoreError, CoreResult};
-use crate::fs_utils::sandbox::resolve_sandboxed_path;
 use crate::plugins::rpc::{dispatch_plugin_host_rpc, plugin_rpc_payload_limit};
 use crate::plugins::{
     InstallLocalDevPluginInput, InstallPluginInput, PluginIdInput, PluginSnapshot,
@@ -8,20 +7,10 @@ use crate::plugins::{
 };
 use crate::runtime::context::RuntimeContext;
 use crate::runtime::events::mutate_state;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
-
-/// File location and revision of an installed plugin entry.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PluginModule {
-    /// Absolute plugin folder (the one holding `plugin.json`).
-    pub(crate) root: String,
-    /// Module path relative to `root`.
-    pub(crate) entry: String,
-    /// Changes when the entry file is rebuilt, so a reload imports the new build.
-    pub(crate) revision: String,
-}
+#[cfg(feature = "native-plugins")]
+use std::path::PathBuf;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,16 +85,18 @@ pub(crate) fn reload_plugins(
     mutate_state(&app, state, |store| store.reload_plugins(&project_root))
 }
 
-pub(crate) fn plugin_module(
-    input: PluginIdInput,
+/// Resolves the canonical plugin root directory and declared entry path for a native plugin.
+#[cfg(feature = "native-plugins")]
+pub(crate) fn resolve_plugin_entry(
+    plugin_id: &str,
     state: &AgentStore,
-) -> Result<PluginModule, String> {
+) -> Result<(PathBuf, String), String> {
     let (manifest, manifest_path) = {
         let app_state = state
             .state
             .lock()
             .map_err(|_| "Application state is unavailable.".to_string())?;
-        let manifest = app_state.plugins.manifest_for(&input.plugin_id)?;
+        let manifest = app_state.plugins.manifest_for(plugin_id)?;
         if !manifest.enabled {
             return Err(format!("Plugin {} is disabled.", manifest.identifier));
         }
@@ -133,23 +124,7 @@ pub(crate) fn plugin_module(
             root.display()
         )
     })?;
-    let entry_path = resolve_sandboxed_path(&root, &entry)?;
-    let metadata = std::fs::metadata(&entry_path).map_err(|error| {
-        format!(
-            "Plugin entry {} could not be read: {error}",
-            entry_path.display()
-        )
-    })?;
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |elapsed| elapsed.as_millis());
-    Ok(PluginModule {
-        root: root.display().to_string(),
-        entry,
-        revision: format!("{modified}-{}", metadata.len()),
-    })
+    Ok((root, entry))
 }
 
 pub(crate) async fn plugin_host_rpc(
@@ -178,47 +153,4 @@ pub(crate) async fn plugin_host_rpc(
         )));
     }
     dispatch_plugin_host_rpc(app.store.clone(), input, Some(app.emit_event.clone())).await
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PluginMediaInput {
-    pub plugin_id: String,
-    pub path: Option<String>,
-    pub id: Option<String>,
-}
-
-pub(crate) fn plugin_media_register(
-    input: PluginMediaInput,
-    state: &AgentStore,
-) -> Result<Value, String> {
-    let id = crate::plugins::canonical_plugin_id(&input.plugin_id);
-    crate::plugins::rpc::media::ensure_enabled(state, &id)?;
-    let _guard = state
-        .plugin_storage_lock
-        .lock()
-        .map_err(|_| "Plugin storage is unavailable.")?;
-    crate::plugins::rpc::media::register(
-        &state.project_root,
-        &id,
-        input.path.as_deref().ok_or("Media path is required.")?,
-        false,
-        input.id.as_deref(),
-    )
-}
-pub(crate) fn plugin_media_source(
-    input: PluginMediaInput,
-    state: &AgentStore,
-) -> Result<Value, String> {
-    let id = crate::plugins::canonical_plugin_id(&input.plugin_id);
-    crate::plugins::rpc::media::ensure_enabled(state, &id)?;
-    let _guard = state
-        .plugin_storage_lock
-        .lock()
-        .map_err(|_| "Plugin storage is unavailable.")?;
-    crate::plugins::rpc::media::source_for_id(
-        &state.project_root,
-        &id,
-        input.id.as_deref().ok_or("Media id is required.")?,
-    )
 }

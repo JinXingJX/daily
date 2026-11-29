@@ -76,7 +76,7 @@ fn file_write_rpc_payloads_use_larger_limit() {
     });
     let serialized_len = serde_json::to_string(&payload).unwrap().len();
 
-    assert!(serialized_len > plugin_rpc_payload_limit("agent.run"));
+    assert!(serialized_len > plugin_rpc_payload_limit("agent.task.start"));
     assert!(serialized_len < plugin_rpc_payload_limit("plugin.files.writeText"));
     assert_eq!(
         plugin_rpc_payload_limit("workspace.writeText"),

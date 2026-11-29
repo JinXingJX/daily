@@ -10,7 +10,7 @@ export type TaskSnapshot = {
   exclusiveKey: string | null; status: TaskStatus; attempt: number; cursor: number;
   progress: unknown; result: unknown; error: string | null; createdAt: number; updatedAt: number;
 };
-export type TaskSubmitInput = { worker?: {role: string; scope: string; sessionId?: string; message: string}; kind: string; title?: string; scope?: string; requestKey: string; exclusiveKey?: string; input: unknown };
+export type TaskSubmitInput = { kind: string; title?: string; scope?: string; requestKey: string; exclusiveKey?: string; input: unknown };
 export type TaskClaim = { task: TaskSnapshot; input: unknown; checkpoint: unknown; resume: unknown; leaseToken: string };
 export type TaskRetryOptions = {
   /** Explicitly resend failed/interrupted image requests. Their previous outcome may be unknown; another charge is possible. Completed and running operations are retained. */

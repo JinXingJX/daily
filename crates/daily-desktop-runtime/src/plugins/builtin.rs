@@ -1,7 +1,7 @@
 use super::{BUILTIN_AGENT_HOOKS_ID, BUILTIN_CHART_ID, BUILTIN_WEATHER_ID};
 use crate::plugins::types::{
-    PluginActivation, PluginAgentToolContribution, PluginContributions, PluginHookContribution,
-    PluginManifestView, PluginRendererContribution, PluginSourceKind,
+    PluginActivation, PluginContributions, PluginManifestView, PluginRendererContribution,
+    PluginSourceKind,
 };
 use serde_json::json;
 
@@ -122,8 +122,6 @@ pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
             author: "Daily Labs".into(),
             source: PluginSourceKind::BuiltIn,
             entry: None,
-            dev_entry: None,
-            dev_url: None,
             activation: PluginActivation::OnView,
             installed: true,
             enabled: true,
@@ -151,8 +149,6 @@ pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
             author: "Daily Core".into(),
             source: PluginSourceKind::BuiltIn,
             entry: None,
-            dev_entry: None,
-            dev_url: None,
             activation: PluginActivation::OnView,
             installed: true,
             enabled: true,
@@ -180,8 +176,6 @@ pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
             author: "Daily Core".into(),
             source: PluginSourceKind::BuiltIn,
             entry: None,
-            dev_entry: None,
-            dev_url: None,
             activation: PluginActivation::OnView,
             installed: true,
             enabled: true,
@@ -209,8 +203,6 @@ pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
             author: "Daily Core".into(),
             source: PluginSourceKind::BuiltIn,
             entry: None,
-            dev_entry: None,
-            dev_url: None,
             activation: PluginActivation::OnView,
             installed: true,
             enabled: true,
@@ -222,11 +214,6 @@ pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
                     description: "Renders lifecycle hook output inline with the active turn.".into(),
                     payload_hint: r#"{"title":"On Start Hooks","phase":"on_start","mode":"serial","appendPreviousOutput":true,"agents":[{"agentId":1,"agentName":"Research","status":"completed","model":"gpt-4.1-mini","output":"Answer A"}]}"#.into(),
                     legacy_identifier: Some("plugin:agent_hooks".into()),
-                }],
-                hooks: vec![PluginHookContribution {
-                    id: "agent-hooks-report".into(),
-                    phase: "on_start,on_finish".into(),
-                    description: "Displays hook run summaries after lifecycle execution.".into(),
                 }],
                 ..PluginContributions::default()
             },
@@ -250,23 +237,14 @@ pub(crate) fn base_manifest(plugin_id: &str) -> PluginManifestView {
             "CSV Table",
             r#"{"columns":["Name","Value"],"rows":[["Focus","5"],["Risk","2"]]}"#,
         ),
-        "market.prompt_linter" => {
-            let mut manifest = marketplace_manifest(
-                "market.prompt_linter",
-                "Prompt Linter",
-                "Adds an agent tool that critiques ambiguous prompts before execution.",
-                "lint_report",
-                "Lint Report",
-                r#"{"issues":[{"severity":"medium","message":"Clarify the target audience."}]}"#,
-            );
-            manifest.contributes.agent_tools.push(PluginAgentToolContribution {
-                id: "lint_prompt".into(),
-                name: "Lint Prompt".into(),
-                description: "Checks the current prompt for ambiguity and missing constraints.".into(),
-                input_hint: r#"{"prompt":"..."}"#.into(),
-            });
-            manifest
-        }
+        "market.prompt_linter" => marketplace_manifest(
+            "market.prompt_linter",
+            "Prompt Linter",
+            "Adds an agent tool that critiques ambiguous prompts before execution.",
+            "lint_report",
+            "Lint Report",
+            r#"{"issues":[{"severity":"medium","message":"Clarify the target audience."}]}"#,
+        ),
         _ => marketplace_manifest(
             plugin_id,
             plugin_id,
@@ -295,8 +273,6 @@ pub(crate) fn marketplace_manifest(
         author: "Daily Marketplace".into(),
         source: PluginSourceKind::Marketplace,
         entry: Some("dist/plugin.js".into()),
-        dev_entry: None,
-        dev_url: None,
         activation: PluginActivation::OnView,
         installed: false,
         enabled: false,

@@ -630,7 +630,6 @@ mod tests {
             .unwrap()
             .install_local_dev_plugin(InstallLocalDevPluginInput {
                 manifest_path: manifest_path.display().to_string(),
-                dev_url: None,
             })
             .unwrap();
 

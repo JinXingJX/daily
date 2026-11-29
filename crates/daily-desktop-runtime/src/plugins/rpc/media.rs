@@ -1,5 +1,4 @@
 //! Host-owned references to local media. Importing registers a path, never copies its bytes.
-use crate::agent::AgentStore;
 use crate::fs_utils::sandbox::{resolve_plugin_file_path, resolve_workspace_file_path};
 use crate::fs_utils::{atomic_write, copy_file_atomically, read_limited_utf8};
 use serde::{Deserialize, Serialize};
@@ -21,17 +20,6 @@ struct Reference {
     bytes: u64,
     modified_at: u64,
     mime: String,
-}
-
-pub(crate) fn ensure_enabled(state: &AgentStore, plugin_id: &str) -> Result<(), String> {
-    let state = state
-        .state
-        .lock()
-        .map_err(|_| "Application state is unavailable.")?;
-    if !state.plugins.manifest_for(plugin_id)?.enabled {
-        return Err("Plugin is disabled.".into());
-    }
-    Ok(())
 }
 
 fn registry(root: &Path, plugin: &str) -> Result<Vec<Reference>, String> {
@@ -278,7 +266,7 @@ pub(crate) fn dispatch(
                 json!({"bytes":copy_file_atomically(Path::new(src["path"].as_str().unwrap()),&target)?}),
             )
         }
-        _ => Err("This media method requires the Daily desktop host.".into()),
+        _ => Err("Unknown media RPC method.".into()),
     }
 }
 

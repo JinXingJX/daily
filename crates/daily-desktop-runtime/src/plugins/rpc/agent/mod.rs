@@ -2,7 +2,7 @@ use crate::agent;
 use crate::agent::compaction;
 use crate::agent::composition::AgentSpec;
 use crate::agent::runner::{prepare_run, provider_kind_from_identity, provider_model};
-use crate::agent::{drive_turn, AgentEvent, AgentStore, DriveTurnResult, TurnRuntimeInput};
+use crate::agent::AgentStore;
 use crate::limits::{
     MAX_PLUGIN_CONTEXT_BLOCKS, MAX_PLUGIN_PROMPT_BYTES, MAX_PLUGIN_SYSTEM_PROMPT_BYTES,
     PLUGIN_AGENT_DEFAULT_ITERATIONS, PLUGIN_AGENT_MAX_ITERATIONS,
@@ -10,7 +10,7 @@ use crate::limits::{
     PLUGIN_SESSION_CONTEXT_BUDGET_TOKENS, PLUGIN_SESSION_KEEP_RECENT_ENTRIES,
 };
 use crate::model::{ModelConfig, ModelMessage};
-use crate::plugins::agent_runs::{AGENT_RUNS, AGENT_TASK_RUNS};
+use crate::plugins::agent_runs::AGENT_TASK_RUNS;
 use crate::plugins::agent_sessions::{
     plan_session_compaction, render_entry, session_conversation, SessionEntry, SessionRole,
     SessionRunRecord, SessionRunStatus, SessionStore, SessionSummary, SessionToolCall,

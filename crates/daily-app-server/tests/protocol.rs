@@ -148,7 +148,7 @@ async fn desktop_protocol_reports_correlated_responses_events_and_persisted_sess
         let root = Workspace::new();
         let settings = root.0.join("settings");
         let mut client = Client::start(&root.0, &settings).await;
-        client.send(1, "get_app_snapshot", json!({})).await;
+        client.send(1, "get_workspace_snapshot", json!({})).await;
         client.send(2, "missing_command", json!({})).await;
         client
             .send(3, "open_session", json!({"input": {"sessionId": "bad-id"}}))
@@ -212,7 +212,7 @@ async fn desktop_protocol_reports_correlated_responses_events_and_persisted_sess
         client.shutdown().await;
 
         let mut restarted = Client::start(&root.0, &settings).await;
-        restarted.send(5, "get_app_snapshot", json!({})).await;
+        restarted.send(5, "get_workspace_snapshot", json!({})).await;
         loop {
             match restarted.read().await {
                 OutgoingFrame::Response {

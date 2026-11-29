@@ -1,49 +1,85 @@
 use super::threads::find_workers;
-use super::{err, register, send, AgentStore, KIND};
+use super::{err, send, AgentStore, AGENT_KIND, CUSTOM, PLUGIN_AGENT_ROLE};
+use crate::plugins::InstallLocalDevPluginInput;
 use crate::runtime::DailyRuntime;
 use serde_json::{json, Value};
-const OWNER: &str = "builtin.chart";
+
+const OWNER: &str = "demo.notes_worker";
 
 fn setup() -> DailyRuntime {
     let rt = DailyRuntime::test_runtime();
-    register(rt.store(),OWNER,json!([{"id":"edit","name":"Edit","description":"Edit a project","targets":[{"id":"a","title":"One"},{"id":"b","title":"Two"}]}])).unwrap();
+    let plugin_dir = rt.project_root().join("demo-notes-worker");
+    let manifest_dir = plugin_dir.join(".daily-plugin");
+    std::fs::create_dir_all(&manifest_dir).unwrap();
+    let manifest_path = manifest_dir.join("plugin.json");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&json!({
+            "identifier": OWNER,
+            "name": "Notes Worker",
+            "version": "1.0.0",
+            "description": "Edit project notes",
+            "entry": "index.js",
+            "contributes": {
+                "tools": [
+                    {
+                        "id": "edit_note",
+                        "title": "Edit Note",
+                        "description": "Update a project note",
+                        "effect": "write",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "noteId": { "type": "string" } },
+                            "required": ["noteId"]
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(manifest_dir.join("index.js"), "export default {};").unwrap();
+    rt.store()
+        .state
+        .lock()
+        .unwrap()
+        .install_local_dev_plugin(InstallLocalDevPluginInput {
+            manifest_path: manifest_path.display().to_string(),
+        })
+        .unwrap();
     rt
 }
+
 fn submit(store: &AgentStore, parent: Option<u64>, scope: &str, message: &str) -> Value {
     send(
         store,
         parent,
-        json!({"owner":OWNER,"role":"edit","scope":scope,"message":message}),
+        json!({"owner":OWNER,"role":PLUGIN_AGENT_ROLE,"scope":scope,"message":message}),
     )
     .unwrap()
 }
+
 #[test]
 fn directory_search_accepts_blank_optional_fields_and_multiple_keywords() {
     let rt = setup();
-    let input = json!({"query":"project EDIT","objectQuery":"one","owner":"","sessionId":" "});
+    let input = json!({"query":"project EDIT","owner":"","sessionId":" "});
     let result = find_workers(rt.store(), 1, &input).unwrap();
-    assert_eq!(result[OWNER][0]["id"], "edit");
-    assert_eq!(
-        result[OWNER][0]["targets"],
-        json!([{"id":"a","title":"One"}])
-    );
+    assert_eq!(result[OWNER][0]["id"], PLUGIN_AGENT_ROLE);
+    assert_eq!(result[OWNER][0]["name"], "Notes Worker");
 
     let input = json!({"owner":OWNER,"sessionId":"unrelated"});
     assert_eq!(
         find_workers(rt.store(), 1, &input).unwrap_err(),
         "Unrelated worker session."
     );
+    let _ = std::fs::remove_dir_all(rt.project_root());
 }
+
 #[test]
 fn scoped_messages_queue_and_wake_only_their_parent() {
     let rt = setup();
     let store = rt.store();
-    assert!(send(
-        store,
-        Some(1),
-        json!({"owner":OWNER,"role":"edit","message":"work"})
-    )
-    .is_err());
     let first = submit(store, Some(1), "a", "one");
     let second = submit(store, Some(1), "a", "two");
     assert_eq!(first["sessionId"], second["sessionId"]);
@@ -56,7 +92,7 @@ fn scoped_messages_queue_and_wake_only_their_parent() {
     let claim = || {
         store
             .tasks
-            .rpc(OWNER, "tasks.claim", json!({"kinds":[KIND]}))
+            .rpc(CUSTOM, "tasks.claim", json!({"kinds":[AGENT_KIND]}))
             .unwrap()
     };
     let running = claim();
@@ -65,28 +101,32 @@ fn scoped_messages_queue_and_wake_only_their_parent() {
     let independent = submit(store, None, "a", "timer");
     assert_ne!(independent["sessionId"], first["sessionId"]);
     assert_eq!(claim()["task"]["id"], independent["task"]["id"]);
-    let finish = |task: &Value, status: &str| {
-        store.tasks.rpc(OWNER,"tasks.finish",json!({"taskId":task["task"]["id"],"leaseToken":task["leaseToken"],"status":status,"result":"hello"})).unwrap()
-    };
-    finish(&running, "waiting_input");
-    assert!(claim().is_null());
-    let reply = send(
+
+    let replay = send(
         store,
-        None,
-        json!({"owner":OWNER,"sessionId":first["sessionId"],"message":"yes","requestKey":"answer"}),
+        Some(1),
+        json!({"owner":OWNER,"sessionId":first["sessionId"],"message":"three","requestKey":"dedupe-key"}),
     )
     .unwrap();
-    assert_eq!(reply["task"]["id"], first["task"]["id"]);
     let duplicate = send(
         store,
-        None,
-        json!({"owner":OWNER,"sessionId":first["sessionId"],"message":"yes","requestKey":"answer"}),
+        Some(1),
+        json!({"owner":OWNER,"sessionId":first["sessionId"],"message":"three","requestKey":"dedupe-key"}),
     )
     .unwrap();
-    assert_eq!(duplicate["task"]["id"], first["task"]["id"]);
-    let resumed = claim();
-    assert_eq!(resumed["resume"]["result"], "yes");
-    finish(&resumed, "completed");
+    assert_eq!(duplicate["task"]["id"], replay["task"]["id"]);
+
+    let finish = |task: &Value, status: &str| {
+        store
+            .tasks
+            .rpc(
+                CUSTOM,
+                "tasks.finish",
+                json!({"taskId":task["task"]["id"],"leaseToken":task["leaseToken"],"status":status,"result":"hello"}),
+            )
+            .unwrap()
+    };
+    finish(&running, "completed");
     assert_eq!(claim()["task"]["id"], second["task"]["id"]);
     let count = store
         .tasks
@@ -99,5 +139,6 @@ fn scoped_messages_queue_and_wake_only_their_parent() {
             .map_err(err)
         })
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 1);
+    let _ = std::fs::remove_dir_all(rt.project_root());
 }

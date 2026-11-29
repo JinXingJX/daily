@@ -122,24 +122,6 @@ pub(super) fn validate_plugin_agent_task_input(
     Ok(())
 }
 
-pub(crate) fn parse_dynamic_tools(
-    value: Option<&Value>,
-) -> Result<Vec<DynamicAgentToolDefinition>, String> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
-    let tools = serde_json::from_value::<Vec<DynamicAgentToolDefinition>>(value.clone())
-        .map_err(|error| format!("Failed to parse dynamicTools: {error}"))?;
-    if tools.len() > 12 {
-        return Err("dynamicTools cannot contain more than 12 tools.".into());
-    }
-    validate_dynamic_tools(&tools)?;
-    Ok(tools)
-}
-
 pub(crate) fn validate_dynamic_tools(tools: &[DynamicAgentToolDefinition]) -> Result<(), String> {
     let mut ids = std::collections::BTreeSet::new();
     for tool in tools {

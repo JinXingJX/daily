@@ -19,8 +19,7 @@ import type {
   NetworkFetchResponse,
 } from "./index";
 import type { PluginRpcMethod } from "./methods.generated";
-import { runTaskHandlers, type TaskClaim, type TaskSnapshot } from "./tasks";
-import type { WorkerHandler, WorkerMessage } from "./workers";
+import type { TaskClaim, TaskSnapshot } from "./tasks";
 
 /** How the API object reaches its host. */
 export type PluginHostTransport = {
@@ -44,25 +43,9 @@ export function createPluginHost(pluginId: string, transport: PluginHostTranspor
     tools: {
       ready: (token, tools) => rpc<void>("tools.ready", { token, tools }),
     },
-    workers: {
-      handle: (fn: WorkerHandler): (() => void) =>
-        runTaskHandlers(
-          { "daily.worker.message": (ctx) => fn(ctx, ctx.input as WorkerMessage) },
-          console.error,
-          api,
-        ),
-      register: (roles) => rpc<void>("workers.register", roles),
-      thread: (role, scope) => rpc<string>("workers.thread", { role, scope }),
-      send: (input) => rpc<{ sessionId: string; task: TaskSnapshot }>("workers.send", input),
-    },
     media: {
-      pick: (options) => rpc<{ items: MediaReference[] }>("media.pick", options ?? {}),
       list: () => rpc<{ items: MediaReference[] }>("media.list"),
       get: (id) => rpc<MediaReference>("media.get", { id }),
-      url: (id) => rpc<{ url: string }>("media.url", { id }),
-      relink: (id) => rpc<{ items: MediaReference[] }>("media.relink", { id }),
-      relinkDirectory: () =>
-        rpc<{ linked: MediaReference[]; missing: string[] }>("media.relinkDirectory"),
       registerPluginFile: (path) => rpc<MediaReference>("media.registerPluginFile", { path }),
       registerWorkspaceFile: (path) => rpc<MediaReference>("media.registerWorkspaceFile", { path }),
       readText: (id) =>
@@ -161,7 +144,6 @@ export function createPluginHost(pluginId: string, transport: PluginHostTranspor
     },
     agent: {
       list: () => rpc<unknown>("agent.list", {}),
-      run: (payload) => rpc<unknown>("agent.run", payload),
       task: {
         start: (payload) => rpc<AgentTaskResponse>("agent.task.start", payload),
         resume: (payload) => rpc<AgentTaskResponse>("agent.task.resume", payload),

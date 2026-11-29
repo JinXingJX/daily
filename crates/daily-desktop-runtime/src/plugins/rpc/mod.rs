@@ -5,8 +5,8 @@ use crate::limits::{
 };
 use crate::plugins::canonical_plugin_id;
 use crate::plugins::rpc::agent::{
-    plugin_agent_list, plugin_agent_run, plugin_agent_task_cancel, plugin_agent_task_resume,
-    plugin_agent_task_retry, plugin_agent_task_start, PluginProgressSink,
+    plugin_agent_list, plugin_agent_task_cancel, plugin_agent_task_resume, plugin_agent_task_retry,
+    plugin_agent_task_start, PluginProgressSink,
 };
 use crate::plugins::rpc::agent_session::{
     plugin_agent_session_append_messages, plugin_agent_session_create, plugin_agent_session_delete,
@@ -85,10 +85,7 @@ const fn spec(storage_lock: bool) -> RpcMethodSpec {
 /// `PLUGIN_RPC_METHODS` by `npm run gen:protocol`; `host.setDirty` is handled by the renderer
 /// and never reaches the sidecar.
 pub(crate) const PLUGIN_RPC_METHODS: &[(&str, RpcMethodSpec)] = &[
-    ("workers.register", spec(false)),
     ("tools.ready", spec(false)),
-    ("workers.send", spec(false)),
-    ("workers.thread", spec(false)),
     ("tasks.submit", spec(false)),
     ("tasks.get", spec(false)),
     ("tasks.list", spec(false)),
@@ -102,10 +99,6 @@ pub(crate) const PLUGIN_RPC_METHODS: &[(&str, RpcMethodSpec)] = &[
     ("tasks.finish", spec(false)),
     ("tasks.call", spec(false)),
     ("host.getContext", spec(false)),
-    ("media.pick", spec(false)),
-    ("media.relink", spec(false)),
-    ("media.relinkDirectory", spec(false)),
-    ("media.url", spec(false)),
     ("media.list", spec(false)),
     ("media.get", spec(false)),
     ("media.remove", spec(false)),
@@ -138,7 +131,6 @@ pub(crate) const PLUGIN_RPC_METHODS: &[(&str, RpcMethodSpec)] = &[
     ("image.generate", spec(false)),
     ("network.fetch", spec(false)),
     ("agent.list", spec(false)),
-    ("agent.run", spec(false)),
     ("agent.task.start", spec(false)),
     ("agent.task.resume", spec(false)),
     ("agent.task.retry", spec(false)),
@@ -201,7 +193,6 @@ pub(crate) async fn dispatch_plugin_host_rpc(
             operation_method,
             "model.invoke"
                 | "image.generate"
-                | "agent.run"
                 | "agent.task.start"
                 | "agent.task.resume"
                 | "agent.task.retry"
@@ -227,10 +218,6 @@ pub(crate) async fn dispatch_plugin_host_rpc(
             });
         }
         return Ok(response);
-    }
-    if method == "tasks.submit" && !input.payload["worker"].is_null() {
-        return crate::workers::submit_plugin_task(state, &plugin_id, input.payload)
-            .map_err(CoreError::from);
     }
     if method.starts_with("tasks.") {
         let mut result = state
@@ -307,9 +294,6 @@ pub(crate) async fn dispatch_plugin_host_rpc(
     }
     let result = match method {
         "tools.ready" => crate::capabilities::ready(state, &plugin_id, payload),
-        "workers.register" => crate::workers::register(state, &plugin_id, payload),
-        "workers.thread" => crate::workers::plugin_thread(state, &plugin_id, payload),
-        "workers.send" => crate::workers::plugin_send(state, &plugin_id, payload),
         "host.getContext" => plugin_host_context(state, &plugin_id),
         "plugin.files.readText" => plugin_file_read_text(root, &plugin_id, payload),
         "plugin.files.writeText" => plugin_file_write_text(root, &plugin_id, payload),
@@ -335,7 +319,6 @@ pub(crate) async fn dispatch_plugin_host_rpc(
         "model.list" => plugin_model_list(state),
         "network.fetch" => plugin_network_fetch(state, payload).await,
         "agent.list" => plugin_agent_list(state),
-        "agent.run" => plugin_agent_run(state, &plugin_id, payload).await,
         "agent.task.start" => plugin_agent_task_start(state, &plugin_id, payload, progress).await,
         "agent.task.resume" => plugin_agent_task_resume(state, &plugin_id, payload, progress).await,
         "agent.task.retry" => plugin_agent_task_retry(state, &plugin_id, payload, progress).await,
@@ -372,7 +355,6 @@ async fn execute_task_operation(
     match input.method.as_str() {
         "model.invoke" => plugin_model_invoke(state, &input.plugin_id, input.payload).await,
         "image.generate" => plugin_image_generate(state, &input.plugin_id, input.payload).await,
-        "agent.run" => plugin_agent_run(state, &input.plugin_id, input.payload).await,
         "agent.task.start" => {
             plugin_agent_task_start(state, &input.plugin_id, input.payload, progress).await
         }

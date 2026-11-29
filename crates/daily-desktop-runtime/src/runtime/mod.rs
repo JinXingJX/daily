@@ -3,12 +3,10 @@ use crate::error::{CoreError, CoreResult};
 use crate::net::http::{build_http_client, build_plugin_http_client};
 use crate::runtime::commands::plugins::{
     disable_plugin, enable_plugin, install_local_dev_plugin, install_plugin, list_plugins,
-    plugin_host_rpc, plugin_media_register, plugin_media_source, plugin_module, reload_plugins,
-    save_plugin_settings, uninstall_plugin,
+    plugin_host_rpc, reload_plugins, save_plugin_settings, uninstall_plugin,
 };
 use crate::runtime::commands::session::{
-    continue_session_turn, plugin_rpc_result, resume_run, retry_session_turn, run_session_turn,
-    stop_session_turn,
+    continue_session_turn, resume_run, retry_session_turn, run_session_turn, stop_session_turn,
 };
 use crate::runtime::commands::workspace::{
     add_project, bind_session_agent, create_agent_app, create_workspace_node, delete_agent_app,
@@ -19,10 +17,10 @@ use crate::runtime::context::RuntimeContext;
 use crate::settings::{default_settings, load_settings, LoadedSettings};
 use commands::settings::{
     check_harnesses_availability_cmd, delete_auth_settings_content, delete_harness_config_content,
-    get_app_snapshot, get_codex_auth_status, get_settings_scopes, harness_respond_interaction,
-    list_projected_skills, probe_harness, reload_settings, save_auth_settings_content,
-    save_codex_auth_settings_content, save_harness_config_content, save_settings_file_content,
-    set_default_harness_content, set_session_runtime_content, start_codex_login,
+    get_codex_auth_status, get_settings_scopes, harness_respond_interaction, list_projected_skills,
+    probe_harness, reload_settings, save_auth_settings_content, save_codex_auth_settings_content,
+    save_harness_config_content, save_settings_file_content, set_default_harness_content,
+    set_session_runtime_content, start_codex_login,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,7 +82,6 @@ impl DailyRuntime {
         .map_err(|error| format!("Failed to initialize workspace state: {error}"))?;
         let store = Arc::new(AgentStore {
             capability_handlers: Mutex::new(Default::default()),
-            worker_catalog: Mutex::new(Default::default()),
             worker_dispatcher: Mutex::new(None),
             #[cfg(feature = "native-plugins")]
             native_plugin_runner: Default::default(),
@@ -94,7 +91,6 @@ impl DailyRuntime {
                 &project_root,
             )?),
             tasks: crate::tasks::TaskStore::open(&project_root)?,
-            terminals: Default::default(),
             mcp: Default::default(),
             harnesses: Default::default(),
             state: Mutex::new(app_state),
@@ -134,7 +130,6 @@ impl DailyRuntime {
         }
         self.handle.store.harnesses.shutdown_all();
         self.handle.store.mcp.shutdown();
-        self.handle.store.terminals.close_all();
     }
 
     #[cfg(test)]
@@ -183,7 +178,6 @@ macro_rules! desktop_commands {
 }
 
 desktop_commands! { app, state, params;
-    "get_app_snapshot" => get_app_snapshot(state)?,
     "create_worktree_session" => crate::worktrees::create(app, parse_input(&params)?).await?,
     "get_workspace_snapshot" => events::workspace_snapshot(state)?,
     "get_session_snapshot" => events::session_snapshot(&app, parse_input(&params)?)?,
@@ -244,26 +238,14 @@ desktop_commands! { app, state, params;
     "disable_plugin" => disable_plugin(app, parse_input(&params)?, state)?,
     "save_plugin_settings" => save_plugin_settings(app, parse_input(&params)?, state)?,
     "reload_plugins" => reload_plugins(app, state)?,
-    "plugin_media_register" => plugin_media_register(parse_input(&params)?, state)?,
-    "plugin_media_source" => plugin_media_source(parse_input(&params)?, state)?,
     "native_plugin_install" => commands::native_plugins::install(app, parse_input(&params)?, state).await?,
     "native_plugin_dispatch" => commands::native_plugins::dispatch(app, parse_input(&params)?, state).await?,
-    "plugin_module" => plugin_module(parse_input(&params)?, state)?,
     "plugin_host_rpc" => plugin_host_rpc(app, parse_input(&params)?, state).await?,
-    "plugin_rpc_result" => plugin_rpc_result(app, parse_input(&params)?, state)?,
     "run_session_turn" => run_session_turn(app, parse_input(&params)?, state)?,
     "resume_run" => resume_run(app, parse_input(&params)?, state)?,
     "retry_session_turn" => retry_session_turn(app, parse_input(&params)?, state)?,
     "continue_session_turn" => continue_session_turn(app, parse_input(&params)?, state)?,
     "stop_session_turn" => stop_session_turn(app, parse_input(&params)?, state)?,
-    "terminal_list" => state.terminals.list()?,
-    "terminal_create" => state.terminals.create(app, state, parse_input(&params)?)?,
-    "terminal_write" => state.terminals.write(parse_input(&params)?)?,
-    "terminal_resize" => state.terminals.resize(parse_input(&params)?)?,
-    "terminal_close" => state.terminals.close(&app, parse_input(&params)?)?,
-    "terminal_history" => state.terminals.history(parse_input(&params)?)?,
-    "terminal_saved_sessions" => crate::terminal_sessions::load(&state.project_root)?,
-    "terminal_claude_quota" => state.terminals.claude_quota(&state.project_root, parse_input(&params)?)?,
     "project_list_files" => crate::project_inspect::list_files(state, parse_input(&params)?)?,
     "project_read_file" => crate::project_inspect::read_file(state, parse_input(&params)?)?,
     "project_git_changes" => crate::project_inspect::git_changes(state, parse_input(&params)?)?,

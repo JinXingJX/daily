@@ -66,7 +66,7 @@ async function openSidecar(label) {
 }
 
 async function configure(app) {
-  const snapshot = await app.rpc("get_app_snapshot");
+  const snapshot = await app.rpc("get_workspace_snapshot");
   for (const provider of providers) {
     const seed = snapshot.settings.effective.harnesses.find(({ id }) => id === provider.id);
     await app.rpc("save_harness_config", { config: { ...seed, command: provider.command } });
@@ -109,8 +109,8 @@ async function waitFor(app, condition, name, timeout = 120_000) {
     if (value) return value;
     await sleep(250);
   }
-  const snapshot = await app.rpc("get_app_snapshot");
-  const summary = snapshot.activeSession?.turns.map(({ status, strategy, response }) => ({ status, strategy, response: response.slice(0, 240) }));
+  const snapshot = await app.rpc("get_session_snapshot", { sessionId: 1 });
+  const summary = snapshot.session?.turns.map(({ status, strategy, response }) => ({ status, strategy, response: response.slice(0, 240) }));
   throw new Error(`${name} timed out: ${JSON.stringify(summary).replace(/https?:\/\/\S+/g, "[URL]")}`);
 }
 
@@ -142,7 +142,7 @@ async function exercise(app, router, worker, routerModel, workerModel, restart) 
     text: "Saved the QA note.", artifact: { viewId: "notes", title: "ACP QA note", target: { kind: "note", id: "live" } },
   } });
   const thread = await waitFor(app, async () => (await app.rpc("worker_threads")).find((row) => row.owner === pluginId && row.latest?.status === "completed"), "Worker completion");
-  await waitFor(app, async () => (await app.rpc("get_app_snapshot")).activeSession.turns.find((turn) =>
+  await waitFor(app, async () => (await app.rpc("get_session_snapshot", { sessionId: 1 })).session.turns.find((turn) =>
     turn.workerEvent > 0 && turn.status === "completed" && turn.prompt.includes("Status: completed")), "Router receipt");
   assert.equal(await readFile(notePath, "utf8"), note);
   assert.equal(thread.latest.artifact.target.id, "live");

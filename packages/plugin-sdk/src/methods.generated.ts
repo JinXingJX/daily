@@ -1,9 +1,6 @@
 // Generated from daily-desktop-runtime `PLUGIN_RPC_METHODS`. Do not edit; run `npm run gen:protocol`.
 export const PLUGIN_RPC_METHODS = [
-  "workers.register",
   "tools.ready",
-  "workers.send",
-  "workers.thread",
   "tasks.submit",
   "tasks.get",
   "tasks.list",
@@ -17,10 +14,6 @@ export const PLUGIN_RPC_METHODS = [
   "tasks.finish",
   "tasks.call",
   "host.getContext",
-  "media.pick",
-  "media.relink",
-  "media.relinkDirectory",
-  "media.url",
   "media.list",
   "media.get",
   "media.remove",
@@ -53,7 +46,6 @@ export const PLUGIN_RPC_METHODS = [
   "image.generate",
   "network.fetch",
   "agent.list",
-  "agent.run",
   "agent.task.start",
   "agent.task.resume",
   "agent.task.retry",

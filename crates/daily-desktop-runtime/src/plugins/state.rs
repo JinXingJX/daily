@@ -11,11 +11,9 @@ use crate::plugins::manifest::{
     normalize_manifest_path, read_dev_manifest, runtime_error_manifest,
 };
 use crate::plugins::types::{
-    InstallLocalDevPluginInput, LocalDevPluginRef, PluginEventViewParserContribution,
-    PluginEventViewParserRegistration, PluginManifestView, PluginMarketplaceEntry,
+    InstallLocalDevPluginInput, LocalDevPluginRef, PluginManifestView, PluginMarketplaceEntry,
     PluginRuntimeError, PluginSnapshot,
 };
-use crate::util::unix_timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -26,7 +24,6 @@ use std::time::UNIX_EPOCH;
 
 #[derive(Clone)]
 struct CachedDevManifest {
-    dev_url: Option<String>,
     modified_nanos: u128,
     file_len: u64,
     result: Result<PluginManifestView, String>,
@@ -96,21 +93,6 @@ impl PluginState {
 
     pub fn snapshot(&self) -> PluginSnapshot {
         let installed = self.installed_manifests();
-        let event_view_parsers = installed
-            .iter()
-            .filter(|manifest| manifest.enabled)
-            .flat_map(|manifest| {
-                manifest
-                    .contributes
-                    .event_view_parsers
-                    .iter()
-                    .cloned()
-                    .map(|parser| PluginEventViewParserRegistration {
-                        plugin_id: manifest.identifier.clone(),
-                        parser,
-                    })
-            })
-            .collect();
         PluginSnapshot {
             installed,
             enabled: self.enabled_plugin_ids.clone(),
@@ -130,7 +112,6 @@ impl PluginState {
                 })
                 .collect(),
             runtime_errors: self.runtime_errors.clone(),
-            event_view_parsers,
         }
     }
 
@@ -198,22 +179,6 @@ impl PluginState {
         manifests
     }
 
-    pub fn event_view_parsers(
-        &self,
-        mounted_plugin_ids: &[String],
-    ) -> Vec<(String, PluginEventViewParserContribution)> {
-        self.prompt_manifests(mounted_plugin_ids)
-            .into_iter()
-            .flat_map(|manifest| {
-                manifest
-                    .contributes
-                    .event_view_parsers
-                    .into_iter()
-                    .map(move |parser| (manifest.identifier.clone(), parser))
-            })
-            .collect()
-    }
-
     pub fn install(&mut self, plugin_id: &str) -> Result<(), String> {
         let plugin_id = canonical_plugin_id(plugin_id);
         self.ensure_known_plugin(&plugin_id)?;
@@ -224,13 +189,7 @@ impl PluginState {
 
     pub fn install_local_dev(&mut self, input: InstallLocalDevPluginInput) -> Result<(), String> {
         let manifest_path = normalize_manifest_path(&input.manifest_path)?;
-        let dev_url = input
-            .dev_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let manifest = read_dev_manifest(&manifest_path, dev_url.as_deref())?;
+        let manifest = read_dev_manifest(&manifest_path)?;
         let plugin_id = canonical_plugin_id(&manifest.identifier);
         if known_plugin_ids().iter().any(|id| *id == plugin_id) {
             return Err(format!(
@@ -245,7 +204,6 @@ impl PluginState {
         self.dev_plugins.push(LocalDevPluginRef {
             plugin_id: plugin_id.clone(),
             manifest_path: manifest_path.display().to_string(),
-            dev_url,
         });
         push_unique(&mut self.installed_plugin_ids, plugin_id.clone());
         push_unique(&mut self.enabled_plugin_ids, plugin_id);
@@ -285,18 +243,6 @@ impl PluginState {
         self.ensure_known_plugin(&plugin_id)?;
         self.settings.insert(plugin_id, settings);
         Ok(())
-    }
-
-    pub fn record_runtime_error(&mut self, plugin_id: &str, message: impl Into<String>) {
-        self.runtime_errors.push(PluginRuntimeError {
-            plugin_id: canonical_plugin_id(plugin_id),
-            message: message.into(),
-            timestamp: unix_timestamp(),
-        });
-        if self.runtime_errors.len() > 50 {
-            let overflow = self.runtime_errors.len() - 50;
-            self.runtime_errors.drain(0..overflow);
-        }
     }
 
     pub fn remove_plugin_from_agents(&self, plugin_id: &str, mounted_plugin_ids: &mut Vec<String>) {
@@ -417,22 +363,18 @@ impl PluginState {
         if let Some((modified_nanos, file_len)) = stamp {
             if let Ok(cache) = self.dev_manifest_cache.lock() {
                 if let Some(entry) = cache.get(&dev_plugin.manifest_path) {
-                    if entry.dev_url == dev_plugin.dev_url
-                        && entry.modified_nanos == modified_nanos
-                        && entry.file_len == file_len
-                    {
+                    if entry.modified_nanos == modified_nanos && entry.file_len == file_len {
                         return entry.result.clone();
                     }
                 }
             }
         }
-        let result = read_dev_manifest(path, dev_plugin.dev_url.as_deref());
+        let result = read_dev_manifest(path);
         if let Some((modified_nanos, file_len)) = stamp {
             if let Ok(mut cache) = self.dev_manifest_cache.lock() {
                 cache.insert(
                     dev_plugin.manifest_path.clone(),
                     CachedDevManifest {
-                        dev_url: dev_plugin.dev_url.clone(),
                         modified_nanos,
                         file_len,
                         result: result.clone(),

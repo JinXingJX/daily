@@ -86,7 +86,6 @@ mod tests {
                 .join("old-installation/plugin.json")
                 .display()
                 .to_string(),
-            dev_url: None,
         });
         state.persist(&root).unwrap();
         let loaded = PluginState::load(&root).unwrap();
@@ -158,7 +157,6 @@ mod tests {
         state
             .install_local_dev(InstallLocalDevPluginInput {
                 manifest_path: root.join("fiction-plugin").display().to_string(),
-                dev_url: Some(" http://127.0.0.1:5174/ ".into()),
             })
             .unwrap();
 
@@ -168,34 +166,15 @@ mod tests {
         assert!(manifest.installed);
         assert!(manifest.enabled);
         assert_eq!(manifest.entry.as_deref(), Some("dist/plugin.js"));
-        assert_eq!(manifest.dev_entry.as_deref(), Some("src/main.tsx"));
-        assert_eq!(manifest.dev_url.as_deref(), Some("http://127.0.0.1:5174/"));
         assert!(matches!(manifest.activation, PluginActivation::Startup));
         assert_eq!(manifest.contributes.views.len(), 1);
         assert_eq!(manifest.contributes.views[0].id, "fiction.canvas");
-        assert_eq!(manifest.contributes.event_view_parsers.len(), 1);
-        assert_eq!(
-            manifest.contributes.event_view_parsers[0].support.tool_ids[0],
-            "writer.applyPatchOperations"
-        );
-        assert!(manifest.contributes.event_view_parsers[0].support.supports(
-            "tool_call",
-            Some("writer.applyPatchOperations"),
-            "completed"
-        ));
-        assert!(
-            !manifest.contributes.event_view_parsers[0].support.supports(
-                "llm_thought",
-                Some("writer.applyPatchOperations"),
-                "completed"
-            )
-        );
 
         let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn local_dev_plugins_reject_remote_dev_urls_and_relative_paths() {
+    fn local_dev_plugins_reject_relative_paths() {
         let root = unique_test_dir("daily-local-plugin-trust-test");
         let manifest_dir = root.join(".daily-plugin");
         fs::create_dir_all(&manifest_dir).unwrap();
@@ -206,32 +185,9 @@ mod tests {
         .unwrap();
         let mut state = PluginState::default();
 
-        for dev_url in ["https://example.com/", "http://10.0.0.2:5174/"] {
-            let error = state
-                .install_local_dev(InstallLocalDevPluginInput {
-                    manifest_path: root.display().to_string(),
-                    dev_url: Some(dev_url.into()),
-                })
-                .unwrap_err();
-            assert!(error.contains("localhost"), "{dev_url}: {error}");
-        }
-        for dev_url in [
-            "http://localhost:5174/",
-            "http://[::1]:5174/",
-            "http://127.0.0.1:5174/",
-        ] {
-            state
-                .install_local_dev(InstallLocalDevPluginInput {
-                    manifest_path: root.display().to_string(),
-                    dev_url: Some(dev_url.into()),
-                })
-                .unwrap();
-        }
-
         let relative = state
             .install_local_dev(InstallLocalDevPluginInput {
                 manifest_path: ".daily-plugin/plugin.json".into(),
-                dev_url: None,
             })
             .unwrap_err();
         assert!(relative.contains("absolute"), "{relative}");
@@ -240,7 +196,6 @@ mod tests {
         let smuggled = LocalDevPluginRef {
             plugin_id: "local.trust".into(),
             manifest_path: ".daily-plugin/plugin.json".into(),
-            dev_url: None,
         };
         assert!(state.load_dev_manifest(&smuggled).is_err());
 
@@ -263,7 +218,6 @@ mod tests {
         state
             .install_local_dev(InstallLocalDevPluginInput {
                 manifest_path: root.display().to_string(),
-                dev_url: None,
             })
             .unwrap();
         fs::write(&manifest_path, "{not-json").unwrap();
@@ -296,7 +250,6 @@ mod tests {
         let error = PluginState::default()
             .install_local_dev(InstallLocalDevPluginInput {
                 manifest_path: root.display().to_string(),
-                dev_url: None,
             })
             .unwrap_err();
         assert!(error.contains("unknown field"), "{error}");

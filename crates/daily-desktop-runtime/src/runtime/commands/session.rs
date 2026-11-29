@@ -5,7 +5,6 @@ use crate::agent::turn::start::{
 use crate::agent::{AgentStore, AppSnapshot, ResumeRunInput, RunSessionTurnInput};
 use crate::limits::MAX_ASYNC_TOOL_RESULT_BYTES;
 use crate::runtime::context::RuntimeContext;
-use crate::runtime::events::mutate_state;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -26,36 +25,6 @@ pub(crate) struct ContinueSessionTurnInput {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StopSessionTurnInput {
     pub(crate) session_id: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PluginRpcResultInput {
-    pub(crate) plugin_id: String,
-    pub(crate) request_id: String,
-    pub(crate) ok: bool,
-    pub(crate) error: Option<String>,
-    pub(crate) payload: Option<serde_json::Value>,
-}
-
-pub(crate) fn plugin_rpc_result(
-    app: RuntimeContext,
-    input: PluginRpcResultInput,
-    state: &AgentStore,
-) -> Result<AppSnapshot, String> {
-    mutate_state(&app, state, |store| {
-        if !input.ok {
-            let error = input
-                .error
-                .clone()
-                .unwrap_or_else(|| "Plugin RPC returned an error without details.".into());
-            store
-                .plugins
-                .record_runtime_error(&input.plugin_id, format!("{}: {}", input.request_id, error));
-        }
-        let _ = input.payload;
-        Ok(())
-    })
 }
 
 pub(crate) fn run_session_turn(

@@ -445,24 +445,12 @@ export type MediaReference = {
   id: string; name: string; path: string; pluginFile: boolean; bytes: number;
   modifiedAt: number; mime: string; available: boolean; changed: boolean;
 };
-export type MediaKind = "video" | "image" | "audio" | "document";
 
 export type DailyPluginApi = {
   tools: { ready(token: string, toolIds: string[]): Promise<void> };
-  workers: {
-    handle(handler: import("./workers").WorkerHandler): () => void;
-    register(roles: import("./workers").WorkerRole[]): Promise<void>;
-    thread(role: string, scope: string): Promise<string>;
-    send(input: {role: string; scope?: string; sessionId?: string; message: string; requestKey: string}): Promise<{sessionId: string; task: import("./tasks").TaskSnapshot}>;
-  };
   media: {
-    /** Native picker registers paths. No source files are copied. */
-    pick(options?: { kind?: MediaKind }): Promise<{items: MediaReference[]}>;
     list(): Promise<{items: MediaReference[]}>;
     get(id: string): Promise<MediaReference>;
-    url(id: string): Promise<{url: string}>;
-    relink(id: string): Promise<{items: MediaReference[]}>;
-    relinkDirectory(): Promise<{linked: MediaReference[]; missing: string[]}>;
     registerPluginFile(path: string): Promise<MediaReference>;
     /** Registers an existing workspace-relative file without copying its bytes. */
     registerWorkspaceFile(path: string): Promise<MediaReference>;
@@ -538,7 +526,6 @@ export type DailyPluginApi = {
   };
   agent: {
     list: () => Promise<unknown>;
-    run: (payload: unknown) => Promise<unknown>;
     task: {
       start: (payload: AgentTaskStartRequest) => Promise<AgentTaskResponse>;
       resume: (payload: AgentTaskResumeRequest) => Promise<AgentTaskResponse>;
@@ -726,4 +713,3 @@ export { localizeHostText, type HostTextLocale } from "./hostText";
 // Shared visual foundation for Shadow DOM plugin views.
 export { pluginDesignStyles } from "./design";
 export { focusPluginPanel } from "./focus";
-export * from "./workers";

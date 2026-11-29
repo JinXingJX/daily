@@ -330,8 +330,11 @@ async fn desktop_turn_distinguishes_new_resumed_and_fallback_acp_sessions() {
             .unwrap();
         let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let snapshot = runtime.invoke("get_app_snapshot", json!({})).await.unwrap();
-                let turn = &snapshot["activeSession"]["turns"][index];
+                let snapshot = runtime
+                    .invoke("get_session_snapshot", json!({"input":{"sessionId":1}}))
+                    .await
+                    .unwrap();
+                let turn = &snapshot["session"]["turns"][index];
                 match turn["status"].as_str() {
                     Some("completed") => break snapshot,
                     Some("failed") => panic!("ACP turn failed: {turn}"),
@@ -341,7 +344,7 @@ async fn desktop_turn_distinguishes_new_resumed_and_fallback_acp_sessions() {
         })
         .await
         .unwrap();
-        let turn = &snapshot["activeSession"]["turns"][index];
+        let turn = &snapshot["session"]["turns"][index];
         assert_eq!(turn["acpSessionStart"], json!(expected));
         assert_eq!(turn["response"], reply);
         assert!(snapshot["revision"].as_u64().unwrap() > index as u64);
@@ -482,7 +485,6 @@ fn install_demo_writer_plugin(runtime: &DailyRuntime) {
         .unwrap()
         .install_local_dev_plugin(InstallLocalDevPluginInput {
             manifest_path: manifest_path.display().to_string(),
-            dev_url: None,
         })
         .unwrap();
     crate::capabilities::ready(

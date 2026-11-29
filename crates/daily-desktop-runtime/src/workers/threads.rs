@@ -1,6 +1,6 @@
 //! Worker thread lifecycle, view-scoped threads, message dispatch, and search.
 
-use super::catalog::{authorize, catalog, has_managed_worker, role_for, worker_profile};
+use super::catalog::{authorize, catalog, role_for, worker_profile};
 use super::*;
 
 fn ensure_thread(
@@ -62,58 +62,15 @@ fn create_thread(
     .map_err(err)?;
     Ok(id.into())
 }
-fn target(
-    role: &WorkerRole,
-    scope: Option<&str>,
-    owner: &str,
-    plugin_agent: bool,
-) -> Result<(String, String), String> {
+fn target(role: &WorkerRole, scope: Option<&str>, owner: &str) -> Result<(String, String), String> {
     if owner == CUSTOM {
         return Ok((role.id.clone(), role.name.clone()));
     }
-    if plugin_agent {
-        let scope = scope.unwrap_or("workspace");
-        if scope.len() > 256 {
-            return Err("Worker reference too long.".into());
-        }
-        return Ok((scope.into(), role.name.clone()));
-    }
-    let selected = match scope {
-        Some(id) => role.targets.iter().find(|t| t.id == id),
-        None if role.targets.len() == 1 => role.targets.first(),
-        None => None,
-    }
-    .ok_or_else(|| format!("Select a target for {}. First choices: {}. Call find_workers with objectQuery to narrow the search.", role.name, json!(role.targets.iter().take(20).collect::<Vec<_>>())))?;
-    Ok((
-        selected.id.clone(),
-        format!("{} · {}", selected.title, role.name),
-    ))
-}
-pub(crate) fn plugin_thread(store: &AgentStore, owner: &str, p: Value) -> Result<Value, String> {
-    let role_id = text(&p, "role")?;
-    let scope = text(&p, "scope")?.to_owned();
-    if scope.len() > 256 || role_id.len() > 80 {
+    let scope = scope.unwrap_or("workspace");
+    if scope.len() > 256 {
         return Err("Worker reference too long.".into());
     }
-    let role = role_for(store, owner, role_id).unwrap_or_else(|_| WorkerRole {
-        id: role_id.into(),
-        name: role_id.into(),
-        description: String::new(),
-        targets: vec![],
-    });
-    let title = format!(
-        "{} · {}",
-        role.targets
-            .iter()
-            .find(|t| t.id == scope)
-            .map(|t| t.title.as_str())
-            .unwrap_or(&scope),
-        role.name
-    );
-    store
-        .tasks
-        .transaction(|db| ensure_thread(db, store, owner, &role.id, &scope, &title, None))
-        .map(|id| json!(id))
+    Ok((scope.into(), role.name.clone()))
 }
 
 #[derive(Deserialize)]
@@ -210,12 +167,6 @@ fn view_thread_context(
     })
 }
 
-pub(crate) fn plugin_send(store: &AgentStore, owner: &str, mut p: Value) -> Result<Value, String> {
-    p.as_object_mut()
-        .ok_or("Worker request must be an object.")?
-        .insert("owner".into(), json!(owner));
-    send(store, None, p)
-}
 pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<Value, String> {
     let owner = text(&p, "owner")?;
     authorize(store, owner)?;
@@ -241,35 +192,7 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
         .as_deref()
         .or(p["role"].as_str())
         .ok_or("Select a worker role.")?;
-    let role = role_for(store, owner, role_id).or_else(|error| {
-        // A migrated plugin still handles its durable legacy threads.
-        if saved_role.is_some()
-            && store
-                .state
-                .lock()
-                .map_err(err)?
-                .plugins
-                .manifest_for(owner)
-                .is_ok_and(|plugin| has_managed_worker(&plugin))
-        {
-            return Ok(WorkerRole {
-                id: role_id.into(),
-                name: role_id.into(),
-                description: String::new(),
-                targets: Vec::new(),
-            });
-        }
-        Err(error)
-    })?;
-    let plugin_agent = owner != CUSTOM
-        && role.id == PLUGIN_AGENT_ROLE
-        && store
-            .state
-            .lock()
-            .map_err(err)?
-            .plugins
-            .manifest_for(owner)
-            .is_ok_and(|plugin| has_managed_worker(&plugin));
+    let role = role_for(store, owner, role_id)?;
     let view_context = existing
         .map(|id| view_thread_context(store, id, owner))
         .transpose()?
@@ -301,40 +224,8 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
                 .to_string(),
         )
     } else {
-        let mut scope = optional_text(&p, "scope").map(str::to_owned);
-        if scope.is_none() && owner != CUSTOM {
-            if let Some(parent) = parent {
-                let scopes = store.tasks.query(|db| {
-                    let mut q = db.prepare(
-                        "SELECT DISTINCT w.scope FROM worker_threads w JOIN worker_messages m ON m.session=w.session
-                         WHERE m.parent=? AND w.owner=? AND w.role=? LIMIT 2",
-                    ).map_err(err)?;
-                    let rows = q.query_map(params![parent as i64,owner,role.id],|row|row.get::<_,String>(0)).map_err(err)?;
-                    rows.collect::<Result<Vec<_>,_>>().map_err(err)
-                })?;
-                if let [bound] = scopes.as_slice() {
-                    if role.targets.iter().any(|item| &item.id == bound) {
-                        scope = Some(bound.clone());
-                    }
-                }
-            }
-        }
-        target(&role, scope.as_deref(), owner, plugin_agent)?
+        target(&role, optional_text(&p, "scope"), owner)?
     };
-    let delegate = p["delegateId"].as_str();
-    if let Some(delegate) = delegate {
-        let id = existing.ok_or("Session agent requires an existing session.")?;
-        let record =
-            agent_session::plugin_agent_session_get(store, owner, json!({"sessionId":id}))?;
-        if !record["session"]["agentTools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|a| a["id"] == delegate)
-        {
-            return Err("Unknown agent for this conversation.".into());
-        }
-    }
     let key = p["requestKey"]
         .as_str()
         .map(str::to_owned)
@@ -343,43 +234,25 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
         return Err("Invalid worker request key.".into());
     }
     let fresh = p["fresh"].as_bool().unwrap_or(false);
-    let legacy = if let Some(id) = existing {
-        store.tasks.query(|db| {
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM worker_messages m JOIN tasks t ON t.id=m.task
-             WHERE m.session=? AND json_extract(t.summary,'$.kind')=?)",
-                params![id, KIND],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(err)
-        })?
-    } else {
-        false
+    let previous = store
+        .state
+        .lock()
+        .map_err(err)?
+        .sessions
+        .iter()
+        .filter_map(|session| session.worker_binding.as_ref())
+        .find(|binding| Some(binding.thread_id.as_str()) == existing)
+        .map(|binding| binding.profile.clone());
+    let profile = match previous {
+        Some(profile) => profile,
+        None => worker_profile(
+            store,
+            owner,
+            &role,
+            parent.or_else(|| view_context.as_ref().and_then(|(_, source)| *source)),
+        )?,
     };
-    let managed = delegate.is_none() && !legacy && (owner == CUSTOM || plugin_agent);
-    let profile = if managed {
-        let previous = store
-            .state
-            .lock()
-            .map_err(err)?
-            .sessions
-            .iter()
-            .filter_map(|session| session.worker_binding.as_ref())
-            .find(|binding| Some(binding.thread_id.as_str()) == existing)
-            .map(|binding| binding.profile.clone());
-        Some(match previous {
-            Some(profile) => profile,
-            None => worker_profile(
-                store,
-                owner,
-                &role,
-                parent.or_else(|| view_context.as_ref().and_then(|(_, source)| *source)),
-            )?,
-        })
-    } else {
-        None
-    };
-    let plugin_version = if managed && owner != CUSTOM {
+    let plugin_version = if owner != CUSTOM {
         Some(
             store
                 .state
@@ -397,12 +270,12 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
     let bound_object = view_context.map(|(object, _)| object);
     if let Some(object) = &requested_object {
         validate_worker_object(object, owner)?;
-        if !managed || bound_object.as_ref().is_some_and(|bound| bound != object) {
+        if bound_object.as_ref().is_some_and(|bound| bound != object) {
             return Err("Worker object does not belong to the selected plugin.".into());
         }
     }
     let object = requested_object.or(bound_object);
-    let mut request = json!({"parent":parent,"originTurn":p["originTurn"],"session":existing,"role":role.id,"scope":scope,"message":message,"delegate":delegate,"fresh":fresh});
+    let mut request = json!({"parent":parent,"originTurn":p["originTurn"],"session":existing,"role":role.id,"scope":scope,"message":message,"fresh":fresh});
     if let Some(object) = &object {
         request["object"] = json!(object);
     }
@@ -430,11 +303,6 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
             None=>ensure_thread(db,store,owner,&role.id,&scope,&title,parent)?,
         };
         db.execute("INSERT OR IGNORE INTO worker_threads VALUES(?,?,?,?)",params![session,owner,role.id,scope]).map_err(err)?;
-        let waiting=db.query_row(
-            "SELECT t.id FROM worker_messages m JOIN tasks t ON t.id=m.task
-             WHERE m.session=? AND json_extract(t.summary,'$.status')='waiting_input' AND t.plugin_id=? AND json_extract(t.summary,'$.kind')=? LIMIT 1",
-            params![session, owner, KIND],|r|r.get::<_,String>(0),
-        ).optional().map_err(err)?;
         let question = db.query_row(
             "SELECT q.id,w.id FROM worker_questions q JOIN worker_agent_turns a ON a.session=q.session AND a.turn=q.turn
              JOIN worker_messages m ON m.rowid=a.message JOIN tasks w ON w.id=m.task
@@ -445,20 +313,10 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
         let task = if let Some((question, task)) = question {
             db.execute("UPDATE worker_questions SET answer=? WHERE id=?", params![message, question]).map_err(err)?;
             handle_rpc(db, CUSTOM, "tasks.get", json!({"taskId":task}))?
-        } else if let Some(task)=waiting {
-            {
-                let detail = handle_rpc(db,owner,"tasks.get",json!({"taskId":task}))?;
-                if matches!(detail["result"]["reason"].as_str(),Some("external"|"budget"|"configuration"|"project_changed")){
-                    return Err("Open the plugin workbench to provide the required files or settings.".into());
-                }
-                handle_rpc(db,owner,"tasks.resume",json!({"taskId":task,"input":{"result":message}}))?
-            }
         } else {
-            let task_owner = if managed { CUSTOM } else { owner };
-            let kind = if managed { AGENT_KIND } else { KIND };
-            let task=handle_rpc(db,task_owner,"tasks.submit",json!({
-                "kind":kind,"title":role.name,"scope":scope,"requestKey":if managed { format!("{owner}:{key}") } else { key.clone() },
-                "input":{"role":role.id,"delegateId":delegate,"message":message,"sessionId":session,"scope":scope,"owner":owner,"profile":profile,"object":object,"pluginVersion":plugin_version},
+            let task=handle_rpc(db,CUSTOM,"tasks.submit",json!({
+                "kind":AGENT_KIND,"title":role.name,"scope":scope,"requestKey":format!("{owner}:{key}"),
+                "input":{"role":role.id,"message":message,"sessionId":session,"scope":scope,"owner":owner,"profile":profile,"object":object,"pluginVersion":plugin_version},
             }))?;
             let origin=parent.map(|n|n as i64).or(db.query_row(
                 "SELECT parent FROM worker_messages WHERE session=? AND parent IS NOT NULL ORDER BY rowid DESC LIMIT 1",
@@ -475,34 +333,6 @@ pub(crate) fn send(store: &AgentStore, parent: Option<u64>, p: Value) -> Result<
         Ok(json!({"sessionId":session,"task":task}))
     })
 }
-/// Submit the plugin's original domain task while indexing it in the shared conversation.
-pub(crate) fn submit_plugin_task(
-    store: &AgentStore,
-    owner: &str,
-    mut payload: Value,
-) -> Result<Value, String> {
-    let route = payload["worker"].clone();
-    let id = if let Some(id) = route["sessionId"].as_str() {
-        agent_session::plugin_agent_session_get(store, owner, json!({"sessionId":id}))?;
-        id.to_string()
-    } else {
-        plugin_thread(store, owner, route.clone())?
-            .as_str()
-            .ok_or("Missing worker thread.")?
-            .into()
-    };
-    let role = text(&route, "role")?;
-    let scope = text(&route, "scope")?;
-    let message = text(&route, "message")?;
-    payload["input"]["sessionId"] = json!(id);
-    payload["input"]["workerMessage"] = json!(message);
-    store.tasks.transaction(|db|{
-        let task=handle_rpc(db,owner,"tasks.submit",payload)?;
-        db.execute("INSERT OR IGNORE INTO worker_threads VALUES(?,?,?,?)",params![id,owner,role,scope]).map_err(err)?;
-        db.execute("INSERT OR IGNORE INTO worker_messages(task,session,parent) VALUES(?,?,(SELECT parent FROM worker_messages WHERE session=? AND parent IS NOT NULL ORDER BY rowid DESC LIMIT 1))",params![text(&task,"id")?,id,id]).map_err(err)?;
-        Ok(task)
-    })
-}
 
 pub(super) fn runs(
     store: &AgentStore,
@@ -511,7 +341,7 @@ pub(super) fn runs(
 ) -> Result<Vec<Value>, String> {
     let session_limit = session;
     store.tasks.query(|db|{
-        let mut q=db.prepare("SELECT w.owner,w.role,w.session,m.parent,t.summary,COALESCE(json_extract(t.data,'$.input.message'),json_extract(t.data,'$.input.workerMessage'),t.id) FROM worker_messages m JOIN tasks t ON t.id=m.task JOIN worker_threads w ON w.session=m.session WHERE (?1 IS NULL OR m.parent=?1) AND (?2 IS NULL OR w.session=?2) ORDER BY m.rowid DESC LIMIT 30").map_err(err)?;
+        let mut q=db.prepare("SELECT w.owner,w.role,w.session,m.parent,t.summary,COALESCE(json_extract(t.data,'$.input.message'),t.id) FROM worker_messages m JOIN tasks t ON t.id=m.task JOIN worker_threads w ON w.session=m.session WHERE (?1 IS NULL OR m.parent=?1) AND (?2 IS NULL OR w.session=?2) ORDER BY m.rowid DESC LIMIT 30").map_err(err)?;
         let rows=q.query_map(params![parent.map(|n|n as i64),session],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).map_err(err)?;
         rows.map(|row|{let(owner,role,session,parent,snapshot,message)=row.map_err(err)?;let mut task:Value=serde_json::from_str(&snapshot).map_err(err)?;
             if session_limit.is_none() {
@@ -678,30 +508,18 @@ pub(super) fn find_workers(
     let query = optional_text(input, "query")
         .unwrap_or_default()
         .to_lowercase();
-    let object_query = optional_text(input, "objectQuery")
-        .unwrap_or_default()
-        .to_lowercase();
     let selected_owner = optional_text(input, "owner");
     let mut items = catalog(store)?;
     items.retain(|owner, roles| {
         if selected_owner.is_some_and(|selected| selected != owner) {
             return false;
         }
-        roles.retain_mut(|role| {
+        roles.retain(|role| {
             let searchable =
                 format!("{owner} {} {} {}", role.id, role.name, role.description).to_lowercase();
-            if !query
+            query
                 .split_whitespace()
                 .all(|word| searchable.contains(word))
-            {
-                return false;
-            }
-            role.targets.retain(|object| {
-                object.title.to_lowercase().contains(&object_query)
-                    || object.id.to_lowercase().contains(&object_query)
-            });
-            role.targets.truncate(20);
-            object_query.is_empty() || !role.targets.is_empty()
         });
         !roles.is_empty()
     });

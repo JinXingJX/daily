@@ -3,7 +3,6 @@ use crate::fs_utils::read_limited_utf8;
 use crate::plugins::types::{
     PluginActivation, PluginContributions, PluginManifestView, PluginSourceKind,
 };
-use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -24,8 +23,6 @@ pub(crate) struct DevPluginManifestFile {
     pub author: String,
     #[serde(default)]
     pub entry: Option<String>,
-    #[serde(default)]
-    pub dev_entry: Option<String>,
     #[serde(default)]
     pub activation: PluginActivation,
     #[serde(default)]
@@ -64,10 +61,7 @@ pub(crate) fn normalize_manifest_path(input: &str) -> Result<PathBuf, String> {
     })
 }
 
-pub(crate) fn read_dev_manifest(
-    path: &Path,
-    dev_url: Option<&str>,
-) -> Result<PluginManifestView, String> {
+pub(crate) fn read_dev_manifest(path: &Path) -> Result<PluginManifestView, String> {
     let raw = read_limited_utf8(path, MAX_PLUGIN_CONFIG_BYTES, "local plugin manifest")?;
     let file = serde_json::from_str::<DevPluginManifestFile>(&raw).map_err(|error| {
         format!(
@@ -92,10 +86,6 @@ pub(crate) fn read_dev_manifest(
     if let Some(entry) = file.entry.as_deref() {
         validate_manifest_entry(entry, "plugin entry")?;
     }
-    if let Some(dev_entry) = file.dev_entry.as_deref() {
-        validate_manifest_entry(dev_entry, "plugin development entry")?;
-    }
-    let dev_url = dev_url.map(validate_dev_url).transpose()?;
 
     let mut view_ids = BTreeSet::new();
     for view in &file.contributes.views {
@@ -117,8 +107,6 @@ pub(crate) fn read_dev_manifest(
         author: file.author,
         source: PluginSourceKind::LocalDev,
         entry: file.entry,
-        dev_entry: file.dev_entry,
-        dev_url,
         activation: file.activation,
         installed: false,
         enabled: false,
@@ -162,35 +150,6 @@ pub(crate) fn validate_manifest_entry(value: &str, label: &str) -> Result<(), St
     Ok(())
 }
 
-pub(crate) fn validate_dev_url(value: &str) -> Result<String, String> {
-    let mut url = Url::parse(value.trim())
-        .map_err(|error| format!("Local plugin development URL is invalid: {error}"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(
-            "Local plugin development URL must be an HTTP(S) URL without credentials.".into(),
-        );
-    }
-    // Dev servers run on this machine; remote URLs would load arbitrary code into the host.
-    let loopback = url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
-    });
-    if !loopback {
-        return Err(
-            "Local plugin development URL must point at localhost, 127.0.0.1, or [::1].".into(),
-        );
-    }
-    url.set_fragment(None);
-    Ok(url.to_string())
-}
-
 pub(crate) fn runtime_error_manifest(
     plugin_id: &str,
     manifest_path: &str,
@@ -205,8 +164,6 @@ pub(crate) fn runtime_error_manifest(
         author: "Local Dev".into(),
         source: PluginSourceKind::LocalDev,
         entry: None,
-        dev_entry: None,
-        dev_url: None,
         activation: PluginActivation::OnView,
         installed: true,
         enabled: false,
@@ -225,14 +182,6 @@ pub(crate) fn normalize_manifest_text(value: &str, fallback: &str) -> String {
     } else {
         trimmed.into()
     }
-}
-
-#[allow(dead_code)]
-pub(crate) fn matches_support_filter(filter: &[String], value: &str) -> bool {
-    filter.is_empty()
-        || filter
-            .iter()
-            .any(|item| item == "*" || item.eq_ignore_ascii_case(value))
 }
 
 pub(crate) fn default_plugin_version() -> String {
